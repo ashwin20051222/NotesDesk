@@ -1,13 +1,12 @@
 // The relay for live sessions (see README.md). `npm run dev` runs it on
-// localhost:8787; `npm run deploy` puts it on your Cloudflare account, at
-// relay.thoughtdesk.org (the only relay the app's content security policy
-// allows).
+// localhost:8787; configure your own custom domain and backend variables below
+// before running `npm run deploy` on your Cloudflare account.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "thought-desk-cowork",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "routes": [{ "pattern": "relay.thoughtdesk.org", "custom_domain": true }],
+  "routes": [{ "pattern": "relay.example.com", "custom_domain": true }],
   // Only the address above: no second one on workers.dev.
   "workers_dev": false,
   "durable_objects": {
@@ -15,15 +14,11 @@
   },
   // SQLite-backed Durable Objects are on the free plan.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Page"] }],
-  // The Supabase project that knows who is in which session (its publishable
-  // key is public by design: row-level security protects the data), the Clerk
-  // instances people sign in with (development, then production), and where
-  // the app runs (the desktop app on Windows, then on macOS and Linux, and the
-  // browser preview while developing).
+  // Configure your self-hosted Supabase URL, publishable key, and Clerk issuer(s).
   "vars": {
-    "SUPABASE_URL": "https://nbzojbfkkpeisitbkwpg.supabase.co",
-    "SUPABASE_KEY": "sb_publishable_6W6p3hj5pIszsSA36NWUbQ_TXB4YwLD",
-    "CLERK_ISSUERS": "https://smiling-sunbird-3571.clerk.accounts.dev,https://clerk.thoughtdesk.org",
+    "SUPABASE_URL": "https://your-project.supabase.co",
+    "SUPABASE_KEY": "sb_publishable_replace_me",
+    "CLERK_ISSUERS": "https://clerk.example.com",
     "APP_ORIGINS": "http://tauri.localhost,tauri://localhost,http://localhost:1420"
   }
 }

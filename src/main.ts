@@ -2,7 +2,6 @@ import { mount } from 'svelte';
 import './app.css';
 import './lib/prefs.svelte';
 import './lib/zoom.svelte';
-import './lib/updates.svelte';
 import App from './App.svelte';
 import { isMac } from './lib/platform';
 

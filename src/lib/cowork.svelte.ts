@@ -35,11 +35,11 @@ import { store } from './store.svelte';
 import { tabs } from './tabs.svelte';
 import { ui } from './ui.svelte';
 
-/** The relay: VITE_COWORK_URL, a local one while developing, the one a test
- *  sets, or ours (the only one the app's content security policy allows). */
+/** The relay: VITE_COWORK_URL, a local one while developing, or the one a test
+ *  sets (empty when unconfigured in local-only builds). */
 function relayHost(): string {
   const test = (window as { __coworkHost?: string }).__coworkHost;
-  const url = test ?? (import.meta.env.VITE_COWORK_URL as string | undefined) ?? (import.meta.env.DEV ? 'localhost:8787' : 'relay.thoughtdesk.org');
+  const url = test ?? (import.meta.env.VITE_COWORK_URL as string | undefined) ?? (import.meta.env.DEV ? 'localhost:8787' : '');
   return url.replace(/^\w+:\/\//, '').replace(/\/$/, '');
 }
 

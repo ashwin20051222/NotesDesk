@@ -32,16 +32,6 @@
     "reset": "Reset",
     "@reset": "button in that notice that sets the zoom back to 100% (a verb)"
   },
-  "updates": {
-    "browserOnly": "Updates are checked in the installed app.",
-    "@browserOnly": "notice when someone checks for updates in the interface running in a web browser (while developing it), not the installed app",
-    "ready": "NotesDesk {version} is ready to install",
-    "@ready": "notice that a newer version was found; {version} is its number, like 0.8.1. NotesDesk is the app's name: keep it as it is",
-    "install": "Update",
-    "@install": "button in that notice that downloads and installs the new version (a verb)",
-    "upToDate": "NotesDesk is up to date.",
-    "@upToDate": "notice after checking for updates when there is no newer version. NotesDesk is the app's name: keep it as it is"
-  },
   "dataFolder": {
     "moving": "Moving your notes…",
     "@moving": "notice while the notes are moved to another folder, before the app restarts",

@@ -20,12 +20,10 @@ import { t } from '../i18n';
 import { isDesktop } from '../platform';
 import type { CloudUser, Provider } from './types';
 
-/** Which Clerk instance: thoughtdesk.org's in releases, the development one
- *  while developing (supabase/SETUP.md), or VITE_CLERK_KEY's. Publishable
- *  keys are public by design. */
-const CLERK_KEY =
-  (import.meta.env.VITE_CLERK_KEY as string | undefined) ??
-  (import.meta.env.DEV ? 'pk_test_c21pbGluZy1zdW5iaXJkLTM1NzEuY2xlcmsuYWNjb3VudHMuZGV2JA' : 'pk_live_Y2xlcmsudGhvdWdodGRlc2sub3JnJA');
+/** Which Clerk instance: configured at build time via VITE_CLERK_KEY. Publishable
+ *  keys are public by design; when unset, cloud sign-in stays disabled. */
+const CLERK_KEY = ((import.meta.env.VITE_CLERK_KEY as string | undefined) ?? '').trim();
+export const HAS_CLERK_KEY = Boolean(CLERK_KEY);
 
 /** Where the client token is kept (see secrets.rs). */
 const KEY = 'thoughtdesk.clerk';
@@ -58,6 +56,7 @@ function clerk(): Promise<ClerkJS> {
 }
 
 async function load(): Promise<ClerkJS> {
+  if (!CLERK_KEY) throw new Error(t('social.cloud.notSetUp'));
   const { Clerk } = await import('@clerk/clerk-js/no-rhc');
   const c = new Clerk(CLERK_KEY);
   c.__internal_onBeforeRequest(async (request) => {

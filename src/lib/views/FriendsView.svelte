@@ -9,8 +9,9 @@
   import Rich from '../i18n/Rich.svelte';
   import { choosePage, writeWithMenu } from '../live-actions';
   import { ui, type MenuItem } from '../ui.svelte';
-  import type { Friend, LiveSession } from '../cloud';
+  import { isCloudEnabled, type Friend, type LiveSession } from '../cloud';
 
+  const cloudEnabled = isCloudEnabled();
   const ready = $derived(account.signedIn && !account.needsUsername);
   const here = $derived(friends.accepted.filter((f) => f.online).length);
   const waiting = $derived(friends.incoming.length + cowork.incoming.length);
@@ -99,7 +100,9 @@
     {/if}
   </header>
 
-  {#if !account.ready}
+  {#if !cloudEnabled}
+    <EmptyState icon="users" title={t('social.friends.localOnlyTitle')} text={t('social.friends.localOnlyText')} />
+  {:else if !account.ready}
     <!-- Reading the sign-in state. -->
   {:else if !account.signedIn}
     <EmptyState icon="users" title={t('social.friends.signedOutTitle')} text={t('social.friends.signedOutText')}>

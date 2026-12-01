@@ -38,3 +38,4 @@
 - **Working tree scan:** PASS (0 real secrets, 0 personal paths/emails)
 - **Full git history scan:** PASS (0 real secrets, 0 personal paths/emails across all reachable commits)
 - **Release artifact scan (Phase 6):** Updated after Phase 6 build & audit.
+

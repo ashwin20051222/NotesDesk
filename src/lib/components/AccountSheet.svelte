@@ -3,10 +3,12 @@
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
   import { account } from '../account.svelte';
-  import { USERNAME, suggestUsername, type Provider } from '../cloud/types';
+  import { isCloudEnabled, USERNAME, suggestUsername, type Provider } from '../cloud';
   import { t } from '../i18n';
   import Rich from '../i18n/Rich.svelte';
   import { ui } from '../ui.svelte';
+
+  const cloudEnabled = isCloudEnabled();
 
   /** The sign-in services' names, which stay as they are in every language. */
   const PROVIDER_NAMES: Record<Provider, string> = { google: 'Google', github: 'GitHub' };
@@ -107,7 +109,10 @@
 
 <Modal onclose={close} width={420} label={t('social.account.label')} closeButton>
   <div class="account">
-    {#if !account.user}
+    {#if !cloudEnabled}
+      <h2>{t('social.friends.localOnlyTitle')}</h2>
+      <p class="lead">{t('social.friends.localOnlyText')}</p>
+    {:else if !account.user}
       <h2>{t('social.account.signInTitle')}</h2>
       <p class="lead">{t('social.account.lead')}</p>
 

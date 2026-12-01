@@ -160,6 +160,8 @@
     "signedOutTitle": "Write with your friends",
     "@signedOutTitle": "Friends view while signed out: the title of the empty view",
     "signedOutText": "Sign in to add friends by their @username, see who's here, and write a page together, live. Your notes stay on this computer.",
+    "localOnlyTitle": "Cloud collaboration is disabled",
+    "localOnlyText": "Default NotesDesk builds run strictly offline and local-only. To enable Friends and live co-editing, build with your own Clerk, Supabase, and Cloudflare relay credentials.",
     "signIn": "Sign In…",
     "@signIn": "Friends view while signed out: button that opens the account sheet to sign in",
     "needsUsernameText": "Friends add you by your @username.",

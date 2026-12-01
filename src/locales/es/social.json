@@ -160,6 +160,8 @@
     "signedOutTitle": "Escribe con tus amigos",
     "@signedOutTitle": "vista de Amigos cuando no has iniciado sesión: el título de la vista vacía",
     "signedOutText": "Inicia sesión para agregar amigos por su @nombredeusuario, ver quién está aquí y escribir una página juntos, en vivo. Tus notas se quedan en este equipo.",
+    "localOnlyTitle": "Colaboración en la nube desactivada",
+    "localOnlyText": "Las compilaciones predeterminadas de NotesDesk funcionan solo de forma local. Configura tus propios endpoints de Clerk, Supabase y relay si deseas habilitarla.",
     "signIn": "Iniciar sesión…",
     "@signIn": "vista de Amigos cuando no has iniciado sesión: botón que abre la hoja de cuenta para iniciar sesión",
     "needsUsernameText": "Tus amigos te agregan por tu @nombredeusuario.",

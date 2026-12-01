@@ -29,7 +29,9 @@
     "signedOut": "Not signed in",
     "signedOutHint": "Sign in to add friends and write together. Your notes stay on this computer.",
     "signIn": "Sign In…",
-    "@signIn": "Settings → Account: button that opens the sign-in sheet"
+    "@signIn": "Settings → Account: button that opens the sign-in sheet",
+    "localOnly": "Local-only mode",
+    "localOnlyHint": "Cloud accounts and live collaboration are off in default NotesDesk builds. Your notes stay on this computer; see README to self-host."
   },
   "appearance": {
     "title": "Appearance",
@@ -235,15 +237,6 @@
   "about": {
     "version": "NotesDesk {version}",
     "@version": "Settings, at the bottom: the app's name and version; {version} is the version number, like 0.8.0",
-    "updating": "Updating…",
-    "@updating": "Settings, at the bottom: shown while an update is downloading",
-    "updatingPercent": "Updating {percent}…",
-    "@updatingPercent": "Settings, at the bottom: shown while an update is downloading; {percent} is how much is done, like 45%",
-    "install": "Install {version}",
-    "@install": "Settings, at the bottom: link that installs the new version; {version} is its version number, like 0.9.0",
-    "checking": "Checking…",
-    "@checking": "Settings, at the bottom: shown while looking for a new version",
-    "check": "Check for updates",
     "showWelcome": "Show the welcome again"
   },
   "keyboard": {

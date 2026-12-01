@@ -18,18 +18,20 @@
   import { importCalendar } from '../ics-import.svelte';
   import { exportWorkspace } from '../export-workspace';
   import { account } from '../account.svelte';
+  import { isCloudEnabled } from '../cloud';
   import Avatar from './Avatar.svelte';
   import { chooseDataFolder, useDefaultDataFolder } from '../data-folder';
   import { SIDEBAR_ITEMS, setShownInSidebar, shownInSidebar, type SidebarItem } from '../sidebar-items';
   import { changeLook } from '../look-transition';
   import { ui } from '../ui.svelte';
-  import { updates } from '../updates.svelte';
   import { MAX_ZOOM, MIN_ZOOM, zoomIn, zoomLabel, zoomOut, zoomReset } from '../zoom.svelte';
   import { formatBytes } from '../time';
   import { LANGUAGES, i18n, t, type MessageKey, type PluralKey } from '../i18n';
   import { fmt } from '../i18n/format';
   import Rich from '../i18n/Rich.svelte';
   import type { DataInfo } from '../types';
+
+  const cloudEnabled = isCloudEnabled();
 
   let info = $state<DataInfo | null>(null);
 
@@ -248,7 +250,14 @@
 
     <h3 class="group-title">{t('settings.account.title')}</h3>
     <div class="group">
-      {#if account.user}
+      {#if !cloudEnabled}
+        <div class="group-row">
+          <div class="row-label">
+            {t('settings.account.localOnly')}
+            <small>{t('settings.account.localOnlyHint')}</small>
+          </div>
+        </div>
+      {:else if account.user}
         <div class="group-row">
           <div class="account-row">
             <Avatar name={account.name} url={account.profile?.avatarUrl} seed={account.user.id} size={32} />
@@ -600,15 +609,6 @@
 
     <p class="about">
       {t('settings.about.version', { version: info?.version ?? '' })} ·
-      {#if updates.progress !== null}
-        {updates.progress
-          ? t('settings.about.updatingPercent', { percent: fmt.number(Math.round(updates.progress * 100) / 100, { style: 'percent' }) })
-          : t('settings.about.updating')} ·
-      {:else if updates.available}
-        <button class="link" onclick={() => void updates.install()}>{t('settings.about.install', { version: updates.available.version })}</button> ·
-      {:else}
-        <button class="link" disabled={updates.checking} onclick={() => void updates.check(false)}>{updates.checking ? t('settings.about.checking') : t('settings.about.check')}</button> ·
-      {/if}
       <button
         class="link"
         onclick={() => {

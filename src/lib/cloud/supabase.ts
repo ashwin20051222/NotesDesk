@@ -10,9 +10,10 @@ import { t } from '../i18n';
 import * as clerk from './clerk';
 import { ONLINE_FOR, type Cloud, type CloudChange, type CloudUser, type Friend, type LiveSession, type Profile, type Provider } from './types';
 
-/** The project and its publishable key: both public by design (row-level security protects the data). */
-export const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? 'https://nbzojbfkkpeisitbkwpg.supabase.co';
-const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_KEY as string | undefined) ?? 'sb_publishable_6W6p3hj5pIszsSA36NWUbQ_TXB4YwLD';
+/** The self-hosted Supabase project and its publishable key (configured via env vars; empty = disabled). */
+export const SUPABASE_URL = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim();
+const SUPABASE_KEY = ((import.meta.env.VITE_SUPABASE_KEY as string | undefined) ?? '').trim();
+export const HAS_SUPABASE_CONFIG = Boolean(SUPABASE_URL && SUPABASE_KEY);
 
 const PROFILE_COLS = 'id, username, display_name, avatar_url';
 
@@ -70,11 +71,7 @@ type Channel = ReturnType<SupabaseCloud['signals']['channel']>;
 class SupabaseCloud implements Cloud {
   /** Requests, each with the Clerk session token. */
   readonly client = createClient(SUPABASE_URL, SUPABASE_KEY, { accessToken: () => clerk.sessionToken() });
-  /** Realtime, with no sign-in at all: Realtime can't check sign-ins from
-   *  Clerk on a domain of its own (clerk.thoughtdesk.org,
-   *  supabase/realtime#1791), and what goes through it here needs none:
-   *  empty signals to an inbox only its owner knows the name of, and
-   *  wake-ups between the two people in a session. */
+  /** Realtime channel signals: empty wake-ups to an inbox only its owner knows. */
   readonly signals = createClient(SUPABASE_URL, SUPABASE_KEY, { accessToken: async () => null });
   /** Who's listening for changes, and the inbox they share. */
   #listeners = new Set<(change: CloudChange) => void>();
@@ -305,4 +302,7 @@ class SupabaseCloud implements Cloud {
   }
 }
 
-export const supabaseCloud = new SupabaseCloud();
+let _supabaseCloud: SupabaseCloud | null = null;
+export function getSupabaseCloud(): SupabaseCloud {
+  return (_supabaseCloud ??= new SupabaseCloud());
+}

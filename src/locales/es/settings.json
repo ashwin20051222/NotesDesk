@@ -29,7 +29,9 @@
     "signedOut": "No está conectado",
     "signedOutHint": "Inicia sesión para agregar amigos y escribir juntos. Tus notas se quedan en esta computadora.",
     "signIn": "Iniciar sesión…",
-    "@signIn": "Configuración → Cuenta: botón que abre la hoja para iniciar sesión"
+    "@signIn": "Configuración → Cuenta: botón que abre la hoja para iniciar sesión",
+    "localOnly": "Modo solo local",
+    "localOnlyHint": "Las cuentas en la nube y la colaboración en vivo están desactivadas de forma predeterminada en NotesDesk. Tus notas se quedan en esta computadora."
   },
   "appearance": {
     "title": "Apariencia",
@@ -233,15 +235,6 @@
   "about": {
     "version": "NotesDesk {version}",
     "@version": "Configuración, en la parte inferior: el nombre y la versión de la aplicación; {version} es el número de versión, como 0.8.0",
-    "updating": "Actualizando…",
-    "@updating": "Configuración, en la parte inferior: se muestra mientras se descarga una actualización",
-    "updatingPercent": "Actualizando {percent}…",
-    "@updatingPercent": "Configuración, en la parte inferior: se muestra mientras se descarga una actualización; {percent} es lo que se ha descargado, como 45%",
-    "install": "Instalar {version}",
-    "@install": "Configuración, en la parte inferior: enlace que instala la nueva versión; {version} es su número de versión, como 0.9.0",
-    "checking": "Buscando…",
-    "@checking": "Configuración, en la parte inferior: se muestra mientras se busca una nueva versión",
-    "check": "Buscar actualizaciones",
     "showWelcome": "Mostrar la bienvenida otra vez"
   },
   "keyboard": {

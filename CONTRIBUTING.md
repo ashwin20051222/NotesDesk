@@ -1,82 +1,43 @@
-# Contributing to Thought Desk
+# Contributing to NotesDesk
 
-Thanks for helping. Bug reports, performance measurements, fixes, testing in
-other languages and ideas are all welcome. You can also chat with us on
-[Discord](https://discord.gg/JEaUHwz5bP).
+NotesDesk is a community fork of [Thought Desk](https://github.com/kusule1351-hue/thought-desk) (`AGPL-3.0-or-later`). Bug reports, fixes, performance improvements, translations, and documentation updates are welcome at [ashwin20051222/NotesDesk](https://github.com/ashwin20051222/NotesDesk).
 
 ## Before you start
 
-- **Small fixes:** go ahead and open a pull request.
-- **Bigger changes** (a new feature, a new dependency, changes to how data is
-  stored): open an issue first, so we can agree on the approach before you
-  spend time on it.
-- **Security problems:** please don't open a public issue. Report them
-  privately through GitHub's "Report a vulnerability" button on the Security
-  tab.
+- **Small fixes:** open a pull request directly.
+- **Bigger changes** (new features, new dependencies, schema changes): open an issue first to discuss the approach.
+- **Security problems:** please report vulnerabilities privately — see [`SECURITY.md`](SECURITY.md).
 
 ## Setting up
 
-See [Develop](README.md#develop) in the README. In short:
+See **Build from Source** in [`README.md`](README.md). In short:
 
 ```bash
-npm install
-npm run app        # the desktop app with hot reload
-npm run dev        # the interface in a browser, with a fake backend
+npm ci
+npm run app        # desktop app with hot reload
+npm run dev        # browser UI preview with mock backend
 ```
 
 ## Before opening a pull request
 
-Run the checks:
+Run the checks and secret scanner:
 
 ```bash
-npm run check                  # type-check the interface
-npm run e2e                    # interface tests
-cd src-tauri && cargo test     # storage tests
+npm run check                  # TypeScript + Svelte check
+npm run i18n                   # locale completeness & key check
+npm run e2e                    # Playwright UI tests
+cd src-tauri && cargo test     # Rust unit & storage tests
+gitleaks detect --source . --redact
 ```
 
-The interface tests (`tests/e2e/`) open the app in Chromium against the fake
-backend and use it like a person would: typing, clicking, dragging. The first
-time, get the browser with `npx playwright install chromium`. To watch one
-run step by step, use `npm run e2e -- --ui`. If you change how something
-looks or behaves, add or update a test there.
-
-If your change is about speed, include before and after numbers, and say how
-you measured them (your machine, and which workspace). The heavy workspaces
-and scripts the README's numbers come from are in the repo:
-
-```bash
-cd src-tauri && cargo test --release stress -- --ignored --nocapture   # storage benchmarks
-```
-
-`bench/` has scripts that drive the release build: start-up time, views,
-big pages, a 49,000-row table and memory.
+The repository includes `.gitleaks.toml` and `.github/workflows/secret-scan.yml` to catch accidental commits of API keys, cookies, local databases, or personal file paths. Never include real API keys, session cookies, or `thoughtdesk.db` files in test fixtures or PRs — use clearly fake placeholders (`sk-test-0000`).
 
 ## Pull requests
 
-- **One change per pull request.** Small, focused pull requests get reviewed
-  and merged fastest.
-- **Say what it fixes and how you checked it.** For changes you can see,
-  add a screenshot or a short clip.
-- **Match the code around it:** its naming, its comments (they explain *why*,
-  not *what*), and its style.
-- **Keep it light.** Thought Desk is meant to start fast and use little
-  memory, so please discuss new dependencies first.
-- **Data is precious.** Changes to the database schema need a migration and
-  a test, and must never lose or rewrite what people already have.
-- **AI-assisted contributions are fine,** as long as you understand the code,
-  have tested it, and can answer questions about it.
+- Keep PRs small and focused.
+- Explain what changed and how you verified it (attach screenshots for UI changes).
+- Database schema changes must include an incremental migration and tests that preserve existing user data.
 
-## Contributor License Agreement
+## License and upstream attribution
 
-Before your first pull request can be merged, you'll be asked to sign the
-[Contributor License Agreement](CLA.md) (once, through a bot on the pull
-request). You keep the copyright to your work; the agreement lets the project
-also offer it under other terms, for example in app stores whose rules don't
-fit the AGPL, while promising it stays available as open source.
-
-## Licence and name
-
-Contributions are released under the project's
-[GNU AGPL v3.0 or later](LICENSE). The licence covers the code, not the
-Thought Desk name or logo: forks and redistributed versions need their own
-name and logo.
+Contributions to NotesDesk are licensed under [GNU AGPL v3.0 or later](LICENSE). No Contributor License Agreement (CLA) is required for contributions to this fork; contributions follow the inbound = outbound terms of `AGPL-3.0-or-later`. Upstream code remains Copyright (C) Kusule and upstream attribution in `LICENSE` / `NOTICE.md` must be preserved.

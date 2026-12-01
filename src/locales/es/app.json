@@ -21,12 +21,6 @@
     "level": "Zoom {level}",
     "reset": "Restablecer"
   },
-  "updates": {
-    "browserOnly": "Las actualizaciones se buscan en la aplicación instalada.",
-    "ready": "NotesDesk {version} está listo para instalarse",
-    "install": "Actualizar",
-    "upToDate": "NotesDesk está actualizado."
-  },
   "dataFolder": {
     "moving": "Moviendo tus notas…",
     "chooseTitle": "Elige una carpeta para tus notas",

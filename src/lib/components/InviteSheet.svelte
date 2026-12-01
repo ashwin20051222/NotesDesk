@@ -2,6 +2,7 @@
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
   import { account } from '../account.svelte';
+  import { isCloudEnabled } from '../cloud';
   import { cowork } from '../cowork.svelte';
   import { friends, nameOf } from '../friends.svelte';
   import { t } from '../i18n';
@@ -11,6 +12,8 @@
   import { ui } from '../ui.svelte';
 
   let { pageId }: { pageId: string } = $props();
+
+  const cloudEnabled = isCloudEnabled();
 
   const page = $derived(store.byId.get(pageId));
   const close = () => (ui.inviteSheet = null);
@@ -23,7 +26,9 @@
     <h2>{t('social.invite.title', { title: page?.title || t('common.untitled') })}</h2>
     <p class="lead">{t('social.invite.lead')}</p>
 
-    {#if !account.signedIn || account.needsUsername}
+    {#if !cloudEnabled}
+      <p class="note">{t('social.friends.localOnlyText')}</p>
+    {:else if !account.signedIn || account.needsUsername}
       <button
         class="btn primary wide"
         onclick={() => {
