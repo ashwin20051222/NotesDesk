@@ -1,0 +1,34 @@
+title = "NotesDesk gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test fixtures for secret redaction / E2E tests and upstream public-by-design keys"
+
+commits = [
+  "8cdc74294ea5264e3ffcea8293769a8e8c108513",
+  "ef019d1e4f3c7e2030c50d41ecea43912647cb32",
+  "72395728e3e19ea4724b6a1f8e68eb37237b2fcd",
+]
+
+paths = [
+  '''^docs/release-audit\.md$''',
+  '''(^|/)node_modules/''',
+  '''(^|/)src-tauri/target/''',
+  '''(^|/)dist/''',
+]
+
+regexTarget = "match"
+regexes = [
+  '''thoughtdesk\.prefs\.v1''',
+  '''AIzaSySecretKey123456789''',
+  '''sk-proj-abcdef123456''',
+  '''nvapi-secret-abc1234567890''',
+  '''sk-test-secret-9999''',
+  '''sk-ant-inline-9999''',
+  '''sk-oai-test-4321''',
+  '''sb_publishable_6W6p3hj5pIszsSA36NWUbQ_TXB4YwLD''',
+  '''pk_(?:test|live)_(?:c21pbGluZy1zdW5iaXJkLTM1NzEuY2xlcmsuYWNjb3VudHMuZGV2JA|Y2xlcmsudGhvdWdodGRlc2sub3JnJA)''',
+  '''sb_publishable_replace_me''',
+]
