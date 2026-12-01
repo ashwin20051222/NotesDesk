@@ -90,6 +90,35 @@ impl Secrets {
             _ => Ok(()),
         }
     }
+
+    /// Which secret storage backend is active for `name` (or overall when `name` is None).
+    pub fn backend_for(&self, name: Option<&str>) -> &'static str {
+        #[cfg(windows)]
+        {
+            let _ = (self, name);
+            "dpapi"
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if let Some(n) = name {
+                if let Ok(p) = self.path(n) {
+                    if p.exists() {
+                        return "file";
+                    }
+                }
+            }
+            if keystore::available() {
+                "keyring"
+            } else {
+                "file"
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (self, name);
+            "file"
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -149,6 +178,13 @@ mod keystore {
 
     pub fn remove(name: &str) {
         let _ = Entry::new(SERVICE, name).and_then(|e| e.delete_credential());
+    }
+
+    pub fn available() -> bool {
+        match Entry::new(SERVICE, "__thoughtdesk_probe__") {
+            Ok(e) => matches!(e.get_password(), Ok(_) | Err(keyring::Error::NoEntry)),
+            Err(_) => false,
+        }
     }
 }
 

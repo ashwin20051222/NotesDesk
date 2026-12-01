@@ -10,6 +10,7 @@
   import { blockMenuItems } from './blocks';
   import { buildExtensions } from './extensions';
   import { cowork, type Session } from '../cowork.svelte';
+  import { activeEditor } from './active.svelte';
   import BubbleMenu from './BubbleMenu.svelte';
   import TableMenu from './TableMenu.svelte';
   import { t } from '../i18n';
@@ -141,8 +142,15 @@
           },
         },
         // A shared page renders its document while the editor is still being made.
+        onFocus: ({ editor: e }) => {
+          activeEditor.focus(page.id, e);
+        },
+        onSelectionUpdate: ({ editor: e }) => {
+          if (activeEditor.forPage(page.id) === e) activeEditor.bump();
+        },
         onUpdate: ({ editor: e }) => {
           onempty?.(e.isEmpty);
+          activeEditor.bump();
           dirty = true;
           clearTimeout(timer);
           timer = setTimeout(() => {
@@ -153,6 +161,7 @@
       });
       ed = made;
       editor = made;
+      activeEditor.register(page.id, made);
       if (import.meta.env.DEV) (window as any).__editor = made;
       onempty?.(made.isEmpty);
       stats();
@@ -193,6 +202,7 @@
       window.removeEventListener('td:flush', save);
       window.removeEventListener('td:append-todo', appendTodo);
       save();
+      if (ed) activeEditor.unregister(ed);
       ed?.destroy();
       unwatch?.();
       if (session) cowork.release(page.id);

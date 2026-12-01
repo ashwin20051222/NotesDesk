@@ -721,6 +721,389 @@ pub fn data_folder_reset(db: State<Db>, place: State<Location>) -> Result<()> {
     crate::location::remember(&place.default_dir, None)
 }
 
+#[tauri::command]
+pub async fn ai_web_open(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    custom_url: Option<String>,
+    bounds: crate::ai::web::WebBounds,
+    visible: Option<bool>,
+    extra_domains: Option<Vec<String>>,
+) -> Result<()> {
+    crate::ai::web::open_or_focus(
+        &app,
+        &state,
+        &provider,
+        custom_url,
+        bounds,
+        visible.unwrap_or(true),
+        extra_domains,
+    )
+    .await
+    .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_retry(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    custom_url: Option<String>,
+    bounds: crate::ai::web::WebBounds,
+    visible: Option<bool>,
+    extra_domains: Option<Vec<String>>,
+) -> Result<()> {
+    crate::ai::web::retry_provider(
+        &app,
+        &state,
+        &provider,
+        custom_url,
+        bounds,
+        visible.unwrap_or(true),
+        extra_domains,
+    )
+    .await
+    .map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_set_extra_domains(
+    state: State<'_, crate::ai::web::WebPanelState>,
+    domains: Vec<String>,
+) -> Result<Vec<String>> {
+    crate::ai::web::set_extra_domains(&state, domains).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_diag_events(
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<Vec<crate::ai::web::WebDiagEvent>> {
+    crate::ai::web::diag_events(&state).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_diag_clear(state: State<'_, crate::ai::web::WebPanelState>) -> Result<()> {
+    crate::ai::web::clear_diag_events(&state).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_set_inline_config(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    config: crate::ai::web_inline::InlineConfig,
+) -> Result<()> {
+    crate::ai::web::set_inline_config(&app, &state, config).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_mark_button_added(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    button_id: String,
+) -> Result<bool> {
+    crate::ai::web::mark_button_added(&app, &state, &provider, &button_id).map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_ping_selectors(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<crate::ai::web_inline::SelectorHealthReport> {
+    crate::ai::web::ping_selectors(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_set_bounds(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    bounds: crate::ai::web::WebBounds,
+) -> Result<()> {
+    crate::ai::web::set_bounds(&app, &state, bounds).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_hide(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<()> {
+    crate::ai::web::set_visible(&app, &state, false).map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_show(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<()> {
+    crate::ai::web::set_visible(&app, &state, true).map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_close(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: Option<String>,
+) -> Result<()> {
+    crate::ai::web::close_provider_or_all(&app, &state, provider.as_deref())
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_clear_data(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: Option<String>,
+) -> Result<()> {
+    crate::ai::web::clear_data(&app, &state, provider.as_deref())
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_eval_selection(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    script: String,
+) -> Result<String> {
+    crate::ai::web::eval_active(&app, &state, script)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_diag(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<crate::ai::web::WebDiag> {
+    crate::ai::web::diag(&app, &state).await.map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_reload(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<()> {
+    crate::ai::web::reload_active(&app, &state).map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_extract_last_reply(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<crate::ai::web::WebExtractResponse> {
+    crate::ai::web::extract_last_reply(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_extract_selection(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<crate::ai::web::WebExtractResponse> {
+    crate::ai::web::extract_selection(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_collect_reply_images(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<crate::ai::web::WebExtractResponse> {
+    crate::ai::web::collect_reply_images(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_fill_composer(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    text: String,
+) -> Result<crate::ai::web::WebFillComposerResponse> {
+    crate::ai::web::fill_composer(&app, &state, &provider, text)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_read_clipboard(
+    app: AppHandle<tauri::Wry>,
+    want_image: bool,
+) -> Result<crate::ai::web::ClipboardSnapshot> {
+    crate::ai::web::read_clipboard(&app, want_image)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command(async)]
+pub fn ai_secret_status(secrets: State<'_, Secrets>) -> Result<crate::ai::SecretStatusReport> {
+    crate::ai::all_key_statuses(&secrets)
+}
+
+#[tauri::command(async)]
+pub fn ai_secret_set(secrets: State<'_, Secrets>, provider: String, key: String) -> Result<crate::ai::SecretKeyStatus> {
+    crate::ai::set_provider_key(&secrets, &provider, &key)
+}
+
+#[tauri::command(async)]
+pub fn ai_secret_clear(secrets: State<'_, Secrets>, provider: String) -> Result<crate::ai::SecretKeyStatus> {
+    crate::ai::set_provider_key(&secrets, &provider, "")
+}
+
+#[tauri::command]
+pub async fn ai_chat_send(
+    db: State<'_, Db>,
+    secrets: State<'_, Secrets>,
+    state: State<'_, crate::ai::providers::AiChatState>,
+    request: crate::ai::providers::AiChatSendRequest,
+    channel: tauri::ipc::Channel<crate::ai::providers::AiStreamEvent>,
+) -> Result<()> {
+    crate::ai::providers::stream_chat(&db, &secrets, &state, request, channel).await
+}
+
+#[tauri::command]
+pub fn ai_chat_stop(
+    state: State<'_, crate::ai::providers::AiChatState>,
+    request_id: String,
+) -> Result<bool> {
+    Ok(state.cancel(&request_id))
+}
+
+#[tauri::command]
+pub async fn ai_list_models(
+    secrets: State<'_, Secrets>,
+    state: State<'_, crate::ai::providers::AiChatState>,
+    provider: crate::ai::providers::AiProviderSettings,
+) -> Result<Vec<crate::ai::providers::AiModelOption>> {
+    crate::ai::providers::list_models(&state, &secrets, &provider).await
+}
+
+#[tauri::command]
+pub async fn ai_test_connection(
+    secrets: State<'_, Secrets>,
+    state: State<'_, crate::ai::providers::AiChatState>,
+    provider: crate::ai::providers::AiProviderSettings,
+) -> Result<crate::ai::providers::AiConnectionTestResult> {
+    crate::ai::providers::test_connection(&state, &secrets, &provider).await
+}
+
+#[tauri::command]
+pub async fn ai_generate_image(
+    db: State<'_, Db>,
+    secrets: State<'_, Secrets>,
+    state: State<'_, crate::ai::providers::AiChatState>,
+    request: crate::ai::providers::AiImageGenRequest,
+) -> Result<crate::ai::providers::AiImageGenResult> {
+    crate::ai::providers::generate_image(&db, &secrets, &state, request).await
+}
+
+#[tauri::command(async)]
+pub fn ai_history_load(
+    db: State<'_, Db>,
+    page_id: String,
+) -> Result<Option<crate::ai::history::AiChatHistory>> {
+    db.ai_history_load(&page_id)
+}
+
+#[tauri::command(async)]
+pub fn ai_history_new_chat(
+    db: State<'_, Db>,
+    page_id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    show_reasoning: Option<bool>,
+) -> Result<crate::ai::history::AiChatHistory> {
+    db.ai_new_chat_with_options(
+        &page_id,
+        provider.as_deref().unwrap_or(""),
+        model.as_deref().unwrap_or(""),
+        effort.as_deref().unwrap_or("auto"),
+        show_reasoning.unwrap_or(false),
+    )
+}
+
+#[tauri::command(async)]
+pub fn ai_set_chat_options(
+    db: State<'_, Db>,
+    page_id: String,
+    chat_id: Option<String>,
+    provider: String,
+    model: String,
+    effort: String,
+    show_reasoning: bool,
+) -> Result<crate::ai::history::AiChatHistory> {
+    db.ai_set_chat_options(
+        &page_id,
+        chat_id.as_deref(),
+        &provider,
+        &model,
+        &effort,
+        show_reasoning,
+    )
+}
+
+#[tauri::command(async)]
+pub fn ai_history_clear(db: State<'_, Db>, page_id: String) -> Result<()> {
+    db.ai_history_clear_page(&page_id)
+}
+
+#[tauri::command(async)]
+pub fn ai_history_delete_all(db: State<'_, Db>) -> Result<()> {
+    db.ai_history_delete_all()
+}
+
+#[tauri::command(async)]
+pub fn ai_mark_added(db: State<'_, Db>, message_id: String, added: bool) -> Result<()> {
+    db.ai_mark_message_added(&message_id, added)
+}
+
+#[tauri::command]
+pub async fn ai_fetch_image(
+    db: State<'_, Db>,
+    state: State<'_, crate::ai::providers::AiChatState>,
+    url: String,
+    alt: Option<String>,
+    message_image_id: Option<String>,
+) -> Result<FileMeta> {
+    crate::ai::images::fetch_and_import(
+        &db,
+        &state,
+        &url,
+        alt.as_deref(),
+        message_image_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command(async)]
+pub fn ai_save_image_bytes(
+    db: State<'_, Db>,
+    data_base64: String,
+    mime: String,
+    alt: Option<String>,
+    message_image_id: Option<String>,
+) -> Result<FileMeta> {
+    crate::ai::images::save_bytes_to_library(
+        &db,
+        &data_base64,
+        &mime,
+        alt.as_deref(),
+        message_image_id.as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -136,9 +136,9 @@
     "title": "Atrapar",
     "@title": "Configuración: encabezado de la sección sobre captura rápida, la pequeña ventana para anotar una nota o tarea (un nombre de función)",
     "anywhere": "Capturar desde cualquier lugar",
-    "anywhereHint": "{shortcut} abre Atrapada rápida incluso cuando Thought Desk está en segundo plano",
+    "anywhereHint": "{shortcut} abre Atrapada rápida incluso cuando NotesDesk está en segundo plano",
     "@anywhereHint": "Configuración → Atrapada rápida; {shortcut} son las teclas que lo abren, como Ctrl+Shift+Espacio",
-    "anywhereHintNoShortcut": "Su atajo abre Atrapada rápida incluso cuando Thought Desk está en segundo plano"
+    "anywhereHintNoShortcut": "Su atajo abre Atrapada rápida incluso cuando NotesDesk está en segundo plano"
   },
   "calendar": {
     "title": "Calendario",
@@ -218,10 +218,10 @@
     "change": "Cambiar…",
     "@change": "Configuración → Almacenamiento → Ubicación: botón que elige otra carpeta para guardar las notas",
     "missing": "Carpeta elegida no encontrada",
-    "missingHint": "{path} no estaba cuando empezó Thought Desk, así que estas son las notas de su propia carpeta. Conecta la unidad y reinicia, o sigue usando esta carpeta.",
+    "missingHint": "{path} no estaba cuando empezó NotesDesk, así que estas son las notas de su propia carpeta. Conecta la unidad y reinicia, o sigue usando esta carpeta.",
     "@missingHint": "Configuración → Almacenamiento, cuando la carpeta elegida para las notas no se encuentra (una unidad desconectada); {path} es la ruta de esa carpeta",
     "useThisFolder": "Usar esta carpeta",
-    "ownFolder": "La propia carpeta de Thought Desk",
+    "ownFolder": "La propia carpeta de NotesDesk",
     "useDefault": "Usar predeterminada",
     "export": "Exportar todas las notas",
     "exportHint": "Cada página como un archivo Markdown, en carpetas como la barra lateral, con bases de datos como CSV y los archivos que utilizan.",
@@ -231,7 +231,7 @@
     "@note": "Configuración → Almacenamiento, debajo de la sección; “Cambiar…” entre corchetes es el botón de arriba que elige otra carpeta (storage.change): escríbelo de la misma manera"
   },
   "about": {
-    "version": "Thought Desk {version}",
+    "version": "NotesDesk {version}",
     "@version": "Configuración, en la parte inferior: el nombre y la versión de la aplicación; {version} es el número de versión, como 0.8.0",
     "updating": "Actualizando…",
     "@updating": "Configuración, en la parte inferior: se muestra mientras se descarga una actualización",

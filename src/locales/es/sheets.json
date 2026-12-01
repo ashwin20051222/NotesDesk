@@ -113,7 +113,7 @@
     "selectAll": "Seleccionar todos",
     "include": "Incluir {title}",
     "firstOnly": "Solo el primero",
-    "firstOnlyTip": "Esta repetición es más de lo que Thought Desk puede mostrar; solo se importa la primera",
+    "firstOnlyTip": "Esta repetición es más de lo que NotesDesk puede mostrar; solo se importa la primera",
     "update": "Actualizar",
     "updateTip": "Ya se importó antes; se actualizará",
     "importAs": "Importar como",

@@ -1,6 +1,7 @@
 // Hide the console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod auth;
 mod cards;
 mod commands;
@@ -42,7 +43,7 @@ fn main() {
     // workspace, so it may run alongside.
     if custom_data_dir().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -58,6 +59,8 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .manage(reminders::Reminders::default())
         .manage(export::Export::default())
+        .manage(ai::web::WebPanelState::default())
+        .manage(ai::providers::AiChatState::default())
         .plugin(
             // Quick Capture from anywhere: bring the window up and ask the UI
             // to open the capture box. Registered on demand (Settings).
@@ -67,7 +70,7 @@ fn main() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    if let Some(window) = app.get_webview_window("main") {
+                    if let Some(window) = app.get_window("main") {
                         let _ = window.unminimize();
                         let _ = window.show();
                         let _ = window.set_focus();
@@ -98,6 +101,15 @@ fn main() {
             app.manage(secrets::Secrets::new(app.path().app_local_data_dir()?.join("secrets")));
 
             reminders::start(app.handle().clone());
+
+            #[cfg(target_os = "linux")]
+            ai::web::init_linux_host(app.handle());
+
+            if let Some(window) = app.get_window("main") {
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    let _ = window.set_icon(icon);
+                }
+            }
 
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -196,6 +208,43 @@ fn main() {
             commands::data_folder_check,
             commands::data_folder_move,
             commands::data_folder_reset,
+            commands::ai_web_open,
+            commands::ai_web_retry,
+            commands::ai_web_set_bounds,
+            commands::ai_web_hide,
+            commands::ai_web_show,
+            commands::ai_web_close,
+            commands::ai_web_clear_data,
+            commands::ai_web_eval_selection,
+            commands::ai_web_diag,
+            commands::ai_web_diag_events,
+            commands::ai_web_diag_clear,
+            commands::ai_web_set_extra_domains,
+            commands::ai_web_set_inline_config,
+            commands::ai_web_mark_button_added,
+            commands::ai_web_ping_selectors,
+            commands::ai_web_reload,
+            commands::ai_web_extract_last_reply,
+            commands::ai_web_extract_selection,
+            commands::ai_web_collect_reply_images,
+            commands::ai_web_fill_composer,
+            commands::ai_read_clipboard,
+            commands::ai_secret_status,
+            commands::ai_secret_set,
+            commands::ai_secret_clear,
+            commands::ai_chat_send,
+            commands::ai_chat_stop,
+            commands::ai_list_models,
+            commands::ai_test_connection,
+            commands::ai_generate_image,
+            commands::ai_history_load,
+            commands::ai_history_new_chat,
+            commands::ai_set_chat_options,
+            commands::ai_history_clear,
+            commands::ai_history_delete_all,
+            commands::ai_mark_added,
+            commands::ai_fetch_image,
+            commands::ai_save_image_bytes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Thought Desk");

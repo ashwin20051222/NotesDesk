@@ -72,7 +72,7 @@
   "preview": {
     "label": "Vista previa del archivo",
     "unreadable": "No se pudo leer este archivo.",
-    "missing": "Este archivo no está en la carpeta de Thought Desk.",
+    "missing": "Este archivo no está en la carpeta de NotesDesk.",
     "noPreview": "No hay vista previa para este tipo de archivo.",
     "openInDefaultApp": "Abrir con la aplicación predeterminada",
     "details": "Detalles",

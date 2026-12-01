@@ -24,6 +24,7 @@ import { MathPaste } from './math-paste';
 import { ColorHighlight, TextColor } from './text-color';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import { AiEditPreview } from './ai-edit-preview';
 import { RemoteGlow } from './remote-glow';
 import type { Doc as YDoc } from 'yjs';
 import { storedName } from '../api';
@@ -273,5 +274,6 @@ export function buildExtensions(handle: BlockHandleOptions, collab?: CollabSetup
     Shortcuts,
     BlockHandle.configure(handle),
     FloatSafe,
+    AiEditPreview,
   ];
 }

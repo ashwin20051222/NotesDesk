@@ -39,7 +39,7 @@ test('the Galaxy is off until it’s turned on, and can be hidden instead', asyn
   await views.getByText('Galaxy').click();
   // Nothing of it runs yet: it says what it is and what it costs.
   await expect(page.getByText('See your notes as a galaxy')).toBeVisible();
-  await expect(page.getByText(/uses more memory than the rest of Thought Desk/)).toBeVisible();
+  await expect(page.getByText(/uses more memory than the rest of NotesDesk/)).toBeVisible();
   await expect(galaxy(page)).toHaveCount(0);
 
   // Not wanted: gone from the sidebar (with Undo), back on Home.

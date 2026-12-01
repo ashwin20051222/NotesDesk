@@ -7,6 +7,8 @@ import { mockConvertFileSrc, mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import type { Assignment, CalEvent, CardReview, CellValue, Course, DatabaseSchema, DbRow, FileMeta, OccurrencePage, PageMeta, Tag } from './lib/types';
 import { TEMPLATES } from './lib/db/templates';
 import { prefs } from './lib/prefs.svelte';
+import { lookupCapabilities } from './lib/ai/modelCapabilities';
+import type { AiChatHistory, AiModelOption, ApiProviderId } from './lib/ai/types';
 
 type Row = PageMeta & { content: string; text: string };
 
@@ -965,6 +967,501 @@ mockIPC((cmd, payload) => {
         return `C:\\Downloads\\${a.title}.md`;
       case 'plugin:window|is_maximized':
         return false;
+      case 'ai_secret_status': {
+        const stored: Record<string, string> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.secrets') ?? '{}');
+        const statusFor = (p: string) => {
+          const val = stored[p] ?? '';
+          return {
+            configured: val.length > 0,
+            last4: val.length > 4 ? val.slice(-4) : val.length > 0 ? '••••' : null,
+            backend: 'file',
+          };
+        };
+        return {
+          defaultBackend: 'file',
+          providers: {
+            anthropic: statusFor('anthropic'),
+            openai: statusFor('openai'),
+            gemini: statusFor('gemini'),
+            custom: statusFor('custom'),
+          },
+        };
+      }
+      case 'ai_secret_set': {
+        const stored: Record<string, string> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.secrets') ?? '{}');
+        const k = String(a.key ?? '').trim();
+        if (k) stored[a.provider] = k;
+        else delete stored[a.provider];
+        localStorage.setItem('thoughtdesk.devmock.secrets', JSON.stringify(stored));
+        return {
+          configured: k.length > 0,
+          last4: k.length > 4 ? k.slice(-4) : k.length > 0 ? '••••' : null,
+          backend: 'file',
+        };
+      }
+      case 'ai_secret_clear': {
+        const stored: Record<string, string> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.secrets') ?? '{}');
+        delete stored[a.provider];
+        localStorage.setItem('thoughtdesk.devmock.secrets', JSON.stringify(stored));
+        return { configured: false, last4: null, backend: 'file' };
+      }
+      case 'ai_web_diag':
+        return {
+          strategy: 'dev-mock',
+          sessionType: 'browser',
+          activeProvider: null,
+          loadedProviders: [],
+          visible: false,
+          containerOk: true,
+          childAllocation: null,
+          currentUrl: null,
+        };
+      case 'ai_web_diag_events':
+        return JSON.parse(localStorage.getItem('thoughtdesk.devmock.webDiagEvents') ?? '[]');
+      case 'ai_web_diag_clear':
+        localStorage.removeItem('thoughtdesk.devmock.webDiagEvents');
+        return null;
+      case 'ai_web_set_extra_domains':
+        return Array.isArray(a.domains) ? a.domains : [];
+      case 'ai_web_open':
+      case 'ai_web_retry':
+      case 'ai_web_set_bounds':
+      case 'ai_web_hide':
+      case 'ai_web_show':
+      case 'ai_web_close':
+      case 'ai_web_clear_data':
+      case 'ai_web_reload':
+      case 'ai_web_set_inline_config':
+        return null;
+      case 'ai_web_mark_button_added':
+        return false;
+      case 'ai_web_ping_selectors':
+        return {
+          ok: true,
+          provider: String(a.provider ?? 'chatgpt'),
+          matchedSelectors: {
+            container: 'main',
+            message: '[data-message-author-role="assistant"]',
+            content: '.markdown',
+            actionRow: '[data-testid="copy-turn-action-button"]',
+            codeBlock: 'pre',
+          },
+          counts: {
+            messages: 2,
+            finishedMessages: 2,
+            actionRows: 2,
+            codeBlocks: 1,
+            images: 0,
+          },
+        };
+      case 'ai_web_extract_last_reply':
+      case 'ai_web_extract_selection':
+      case 'ai_web_collect_reply_images': {
+        const key = `thoughtdesk.devmock.${cmd}`;
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          try {
+            return JSON.parse(stored);
+          } catch {
+            /* ignore */
+          }
+        }
+        return {
+          provider: String(a.provider ?? 'chatgpt'),
+          ok: false,
+          errorCode:
+            cmd === 'ai_web_extract_selection'
+              ? 'no_selection'
+              : cmd === 'ai_web_collect_reply_images'
+                ? 'no_images_in_reply'
+                : 'no_finished_reply',
+          markdown: '',
+          images: [],
+          diagnostics: null,
+        };
+      }
+      case 'ai_web_fill_composer': {
+        const key = 'thoughtdesk.devmock.ai_web_fill_composer';
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          try {
+            return JSON.parse(stored);
+          } catch {
+            /* ignore */
+          }
+        }
+        return {
+          provider: String(a.provider ?? 'chatgpt'),
+          ok: true,
+          errorCode: null,
+          selector: '#prompt-textarea',
+        };
+      }
+      case 'ai_read_clipboard':
+        return {
+          text: null,
+          html: null,
+          imageBase64: null,
+          imageMime: null,
+          nativeSupported: false,
+        };
+      case 'ai_web_eval_selection':
+        return JSON.stringify({ ok: false, reason: 'dev-mock' });
+      case 'ai_history_load': {
+        const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+        return chats[a.pageId] ?? null;
+      }
+      case 'ai_history_new_chat': {
+        const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+        const ts = Date.now();
+        const fresh: AiChatHistory = {
+          chatId: crypto.randomUUID(),
+          pageId: a.pageId,
+          ...(a.provider ? { provider: String(a.provider) } : {}),
+          ...(a.model ? { model: String(a.model) } : {}),
+          ...(a.effort ? { effort: String(a.effort) } : {}),
+          ...(typeof a.showReasoning === 'boolean' ? { showReasoning: a.showReasoning } : {}),
+          createdAt: ts,
+          updatedAt: ts,
+          messages: [],
+        };
+        chats[a.pageId] = fresh;
+        localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+        return fresh;
+      }
+      case 'ai_set_chat_options': {
+        const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+        const ts = Date.now();
+        let chat = chats[a.pageId];
+        if (!chat || (a.chatId && chat.chatId !== a.chatId)) {
+          chat = {
+            chatId: a.chatId || crypto.randomUUID(),
+            pageId: a.pageId,
+            provider: String(a.provider),
+            model: String(a.model),
+            effort: String(a.effort),
+            showReasoning: Boolean(a.showReasoning),
+            createdAt: ts,
+            updatedAt: ts,
+            messages: [],
+          };
+          chats[a.pageId] = chat;
+        } else {
+          chat.provider = String(a.provider);
+          chat.model = String(a.model);
+          chat.effort = String(a.effort);
+          chat.showReasoning = Boolean(a.showReasoning);
+          chat.updatedAt = ts;
+        }
+        localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+        return chat;
+      }
+      case 'ai_history_clear': {
+        const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+        delete chats[a.pageId];
+        localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+        return null;
+      }
+      case 'ai_history_delete_all':
+        localStorage.removeItem('thoughtdesk.devmock.aiChats');
+        return null;
+      case 'ai_mark_added': {
+        const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+        for (const c of Object.values(chats)) {
+          const m = c.messages.find((x) => x.id === a.messageId);
+          if (m) m.addedToNote = !!a.added;
+        }
+        localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+        return null;
+      }
+      case 'ai_list_models':
+      case 'ai_test_connection': {
+        const p = String(a.provider?.provider ?? 'openai') as ApiProviderId;
+        if (cmd === 'ai_list_models') {
+          const forcedErr = localStorage.getItem('thoughtdesk.devmock.aiListError');
+          if (forcedErr && (forcedErr === 'all' || forcedErr === p)) {
+            throw new Error(`Simulated offline error for ${p}`);
+          }
+        }
+        const defaultMockModels: Record<ApiProviderId, AiModelOption[]> = {
+          anthropic: [
+            { id: 'claude-opus-4-6', label: 'Claude Opus 4.6 (claude-opus-4-6)', createdAt: 1771000000 },
+            { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (claude-sonnet-4-6)', createdAt: 1770000000 },
+            { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (claude-sonnet-4-5)', createdAt: 1765000000 },
+            { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku (claude-3-5-haiku-latest)', createdAt: 1740000000 },
+          ],
+          openai: [
+            { id: 'gpt-5.2', label: 'GPT-5.2 (gpt-5.2)', createdAt: 1772000000 },
+            { id: 'gpt-5', label: 'GPT-5 (gpt-5)', createdAt: 1768000000 },
+            { id: 'o4-mini', label: 'o4-mini (o4-mini)', createdAt: 1762000000 },
+            { id: 'gpt-4o', label: 'gpt-4o', createdAt: 1750000000 },
+            { id: 'o1-mini', label: 'o1-mini', createdAt: 1735000000 },
+            { id: 'gpt-image-1', label: 'gpt-image-1', createdAt: 1745000000 },
+          ],
+          gemini: [
+            { id: 'gemini-3-pro-preview', label: 'Gemini 3 Pro Preview (gemini-3-pro-preview)', createdAt: 1771500000 },
+            { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (gemini-2.5-pro)', createdAt: 1760000000 },
+            { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (gemini-2.5-flash)', createdAt: 1759000000 },
+            { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (gemini-2.0-flash)', createdAt: 1741000000 },
+            { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image (gemini-2.5-flash-image)', createdAt: 1758000000 },
+          ],
+          custom: [
+            { id: 'deepseek-r1', label: 'deepseek-r1', createdAt: 1764000000 },
+            { id: 'llama3.2', label: 'llama3.2', createdAt: 1748000000 },
+            { id: 'qwen2.5-coder:7b', label: 'qwen2.5-coder:7b', createdAt: 1747000000 },
+          ],
+        };
+        let models = defaultMockModels[p] ?? defaultMockModels.custom;
+        try {
+          const overrideRaw = localStorage.getItem('thoughtdesk.devmock.mockModels');
+          if (overrideRaw) {
+            const parsed = JSON.parse(overrideRaw) as Partial<Record<ApiProviderId, AiModelOption[]>>;
+            if (Array.isArray(parsed[p])) models = parsed[p]!;
+          }
+        } catch {
+          // ignore malformed test override
+        }
+        if (cmd === 'ai_list_models') return models;
+        return { ok: true, message: `Mock connected (${models.length} models available).`, models };
+      }
+      case 'ai_chat_stop': {
+        const set: Set<string> = ((window as any).__tdAiCancelled ??= new Set());
+        set.add(a.requestId);
+        return true;
+      }
+      case 'ai_chat_send': {
+        return (async () => {
+          const req = a.request;
+          const deliver = (payload: unknown) => {
+            if (typeof a.channel?.onmessage === 'function') a.channel.onmessage(payload);
+          };
+          const chats: Record<string, AiChatHistory> = JSON.parse(localStorage.getItem('thoughtdesk.devmock.aiChats') ?? '{}');
+          const ts = Date.now();
+          const modelId = String(req.provider.model || 'dev-mock');
+          const provId = String(req.provider.provider) as ApiProviderId;
+          const requestedEffort = String(req.effort || 'auto');
+          let effectiveEffort = requestedEffort;
+          const emitUnsupportedEffort = modelId === 'unsupported-effort-mock' && requestedEffort !== 'auto';
+          if (emitUnsupportedEffort) {
+            effectiveEffort = 'auto';
+          }
+          let chat: AiChatHistory = chats[req.pageId] ?? {
+            chatId: req.chatId ?? crypto.randomUUID(),
+            pageId: req.pageId,
+            provider: provId,
+            model: modelId,
+            effort: effectiveEffort,
+            showReasoning: Boolean(req.showReasoning),
+            createdAt: ts,
+            updatedAt: ts,
+            messages: [],
+          };
+          chat.provider = provId;
+          chat.model = modelId;
+          chat.effort = effectiveEffort;
+          chat.showReasoning = Boolean(req.showReasoning);
+
+          let uMsg = null;
+          if (req.regenerateMessageId) {
+            const idx = chat.messages.findIndex((m) => m.id === req.regenerateMessageId);
+            if (idx >= 0) chat.messages = chat.messages.slice(0, idx);
+          } else {
+            uMsg = {
+              id: crypto.randomUUID(),
+              chatId: chat.chatId,
+              role: 'user' as const,
+              provider: provId,
+              model: modelId,
+              effort: effectiveEffort,
+              content: req.userText,
+              addedToNote: false,
+              error: null,
+              createdAt: ts,
+              images: (req.attachments ?? []).map((att: any) => ({
+                id: crypto.randomUUID(),
+                messageId: '',
+                mime: att.mime,
+                alt: att.alt ?? '',
+                fileId: null,
+                stored: null,
+                dataUrl: `data:${att.mime};base64,${att.dataBase64}`,
+                source: 'attachment' as const,
+                createdAt: ts,
+              })),
+            };
+            chat.messages.push(uMsg);
+          }
+          const aMsg = {
+            id: crypto.randomUUID(),
+            chatId: chat.chatId,
+            role: 'assistant' as const,
+            provider: provId,
+            model: modelId,
+            effort: effectiveEffort,
+            content: '',
+            reasoning: '',
+            addedToNote: false,
+            error: null,
+            createdAt: ts + 1,
+            images: [],
+          };
+          chat.messages.push(aMsg);
+          chats[req.pageId] = chat;
+          localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+          deliver({ event: 'started', data: { chatId: chat.chatId, userMessage: uMsg, assistantMessage: aMsg } });
+
+          if (emitUnsupportedEffort) {
+            deliver({
+              event: 'notice',
+              data: {
+                message: "Effort isn't supported by this model; sent without it",
+                code: 'effort_unsupported',
+                provider: provId,
+                model: modelId,
+              },
+            });
+          }
+
+          const caps = lookupCapabilities(provId, modelId, Boolean(req.provider.acceptsReasoningEffort));
+          const shouldThink =
+            Boolean(req.showReasoning) &&
+            (caps.supportsSummary || modelId.toLowerCase().includes('deepseek-r1'));
+          const cancelled: Set<string> = ((window as any).__tdAiCancelled ??= new Set());
+          let stopped = false;
+          let reasoningBuilt = '';
+          if (shouldThink && !emitUnsupportedEffort) {
+            const thoughtChunks = [
+              'Step 1: Verify internal derivation. ',
+              'Step 2: Cross-check edge cases and complexity bounds. ',
+              'Step 3: Format concise study answer.',
+            ];
+            for (const tc of thoughtChunks) {
+              if (cancelled.has(req.requestId)) {
+                stopped = true;
+                cancelled.delete(req.requestId);
+                break;
+              }
+              reasoningBuilt += tc;
+              deliver({ event: 'thinking', data: { text: tc } });
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          }
+
+          const isEditPrompt =
+            typeof req.systemPrompt === 'string' &&
+            (req.systemPrompt.includes('<note_snapshot') || req.systemPrompt.includes('td-edit'));
+          const reply = isEditPrompt
+            ? `\`\`\`td-edit\n` +
+              `{"summary":"Update intro and append summary bullet"}\n` +
+              `{"op":"replace","target":"b0","markdown":"**Updated by AI Edit**","reason":"Clarify opening paragraph"}\n` +
+              `{"op":"append","markdown":"- Key takeaway verified with $E = mc^2$","reason":"Add concise summary"}\n` +
+              `\`\`\`\n`
+            : `### Study Notes Preview\n\n` +
+              `Here is a sample response demonstrating **Markdown**, inline math $T(n) = T(n/2) + O(1)$, and display math:\n\n` +
+              `$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$\n\n` +
+              `| Structure | Average Lookup | Space |\n| --- | --- | --- |\n| Hash Table | $O(1)$ | $O(n)$ |\n| Balanced BST | $O(\\log n)$ | $O(n)$ |\n\n` +
+              `\`\`\`c\nstruct task_struct *curr = current;\n\`\`\`\n\n` +
+              `Page table :: Hardware-walked map from virtual pages to physical frames\n`;
+          let built = '';
+          if (!stopped) {
+            for (const chunk of reply.match(/.{1,14}/gs) ?? []) {
+              if (cancelled.has(req.requestId)) {
+                stopped = true;
+                cancelled.delete(req.requestId);
+                break;
+              }
+              built += chunk;
+              deliver({ event: 'delta', data: { text: chunk } });
+              await new Promise((r) => setTimeout(r, 15));
+            }
+          }
+          aMsg.content = built;
+          if (reasoningBuilt) aMsg.reasoning = reasoningBuilt;
+          chat.updatedAt = Date.now();
+          localStorage.setItem('thoughtdesk.devmock.aiChats', JSON.stringify(chats));
+          deliver({
+            event: 'done',
+            data: { content: built, ...(reasoningBuilt ? { reasoning: reasoningBuilt } : {}), stopped },
+          });
+          return null;
+        })();
+      }
+      case 'ai_generate_image': {
+        const png1px =
+          'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAADklEQVQIW2NgQAX/GYgAAAD+AAH8o+q0AAAAAElFTkSuQmCC';
+        const ts = Date.now();
+        const chatId = a.request.chatId ?? crypto.randomUUID();
+        const uMsg = {
+          id: crypto.randomUUID(),
+          chatId,
+          role: 'user' as const,
+          provider: a.request.provider.provider,
+          model: 'gpt-image-1',
+          content: `Generate image: ${a.request.prompt}`,
+          addedToNote: false,
+          error: null,
+          createdAt: ts,
+          images: [],
+        };
+        const aMsgId = crypto.randomUUID();
+        const aMsg = {
+          id: aMsgId,
+          chatId,
+          role: 'assistant' as const,
+          provider: a.request.provider.provider,
+          model: 'gpt-image-1',
+          content: '',
+          addedToNote: false,
+          error: null,
+          createdAt: ts + 1,
+          images: [
+            {
+              id: crypto.randomUUID(),
+              messageId: aMsgId,
+              mime: 'image/png',
+              alt: a.request.prompt,
+              fileId: null,
+              stored: null,
+              dataUrl: `data:image/png;base64,${png1px}`,
+              source: 'generated' as const,
+              createdAt: ts + 1,
+            },
+          ],
+        };
+        return { chatId, userMessage: uMsg, assistantMessage: aMsg };
+      }
+      case 'ai_fetch_image':
+      case 'ai_save_image_bytes': {
+        const mime = String(a.mime || 'image/png');
+        const ext = mime.includes('jpeg') ? 'jpg' : mime.includes('webp') ? 'webp' : mime.includes('gif') ? 'gif' : 'png';
+        const stored = `${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
+        const rawHint = String(a.alt || 'ai-image').trim() || 'ai-image';
+        const name = rawHint.includes('.') ? rawHint : `${rawHint}.${ext}`;
+        const fallbackPng =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAADklEQVQIW2NgQAX/GYgAAAD+AAH8o+q0AAAAAElFTkSuQmCC';
+        blobs[stored] =
+          typeof a.dataBase64 === 'string' && a.dataBase64.startsWith('data:image/')
+            ? a.dataBase64
+            : typeof a.dataBase64 === 'string' && a.dataBase64
+              ? `data:${mime};base64,${a.dataBase64}`
+              : fallbackPng;
+        persistBlobs();
+        const ts = Date.now();
+        const meta: FileMeta = {
+          id: crypto.randomUUID(),
+          name,
+          stored,
+          mime,
+          size: 1024,
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: null,
+          missing: false,
+          tags: [],
+        };
+        planner.files.push(meta);
+        return meta;
+      }
       default:
         return null;
     }

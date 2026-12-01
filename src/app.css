@@ -2187,3 +2187,49 @@ select.pop-input {
 :root.mac {
   --traffic-lights: 72px;
 }
+
+/* AI live note edit review & applied flash highlights */
+.prose .ai-edit-del {
+  background: color-mix(in oklab, var(--c-red) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--c-red);
+  border-radius: 4px;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--c-red) 65%, transparent);
+}
+.prose .ai-edit-replace {
+  background: color-mix(in oklab, var(--c-amber) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--c-amber);
+  border-radius: 4px;
+}
+.prose .ai-edit-insert-widget {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 0 8px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border-left: 3px solid var(--c-green);
+  background: color-mix(in oklab, var(--c-green) 11%, var(--bg-elevated));
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.4;
+  user-select: none;
+}
+.prose .ai-edit-insert-tag {
+  flex: none;
+  font-weight: 600;
+  color: var(--c-green);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.prose .ai-edit-insert-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.prose .ai-edit-applied {
+  background: color-mix(in oklab, var(--c-green) 20%, transparent);
+  border-radius: 3px;
+  transition: background-color 1.4s ease;
+}

@@ -61,6 +61,7 @@ Invite a friend to a page and write at the same time, with each other's cursors 
 <h3>And the rest</h3>
 
 - Tabs and split view
+- AI side panel (native API providers + embedded ChatGPT/Claude/Gemini)
 - Search everything with <kbd>Ctrl</kbd> <kbd>K</kbd>
 - Quick Capture from anywhere
 - Course pages, grades and lecture notes in one click
@@ -73,6 +74,18 @@ Invite a friend to a page and write at the same time, with each other's cursors 
 </td>
 </tr>
 </table>
+
+## AI side panel
+
+Ask questions beside your open note without leaving the page—or leave it closed at zero extra cost:
+
+- **Four quick ways to toggle:** title bar sparkle button, <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd>, <kbd>Ctrl</kbd> <kbd>K</kbd> (**Toggle AI Panel**), or the **Ask AI** chip on empty pages. Can be turned off completely in **Settings → AI Assistant**.
+- **Two modes in one drawer:**
+  - **API mode:** native streaming chat for Anthropic (Claude), OpenAI, Google Gemini, and OpenAI-compatible endpoints (Ollama, LM Studio, OpenRouter). API keys stay in Rust via your OS secret store (`keyring` on Linux/macOS, DPAPI on Windows). Chat history lives locally in SQLite per note and is excluded from sync and exports.
+  - **Web mode:** loads ChatGPT, Claude, or Gemini inside the panel in isolated per-provider sessions (`ai-web/`). Content is read only when you click an explicit bridge button (**Add selection**, **Add last reply**, **Add image**, **Paste clipboard**).
+- **Approval-gated insertion:** AI never modifies your notes automatically. Click **Add to note** (or **Add selection** / **Add image**) to preview rendered math, code, tables, flashcards, and images, pick a destination (**At cursor**, **End of note**, **Replace selection**), import checked images offline into your Files library (`tdfile://`), and insert everything in a single <kbd>Ctrl</kbd> <kbd>Z</kbd> undoable step.
+
+Details and platform architecture: [docs/ai-panel.md](docs/ai-panel.md).
 
 ## Yours, on your computer
 

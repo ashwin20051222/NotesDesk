@@ -1,21 +1,29 @@
 <script lang="ts">
-  /**
-   * The app's mark in the current theme: a tile in the text colour with the
-   * hands cut from the background.
-   */
-  import { FRAME, HANDS } from '../logo-art';
+  /** The NotesDesk brand mark rendered crisply in both light and dark themes. */
+  import notesdeskMark from '../assets/notesdesk-mark.png';
 
   let { size = 20, class: klass = '' }: { size?: number; class?: string } = $props();
-  const uid = $props.id();
-  const clip = `logo-${uid}`;
 </script>
 
-<svg class="logo {klass}" width={size} height={size} viewBox="0 0 1024 1024" aria-hidden="true">
-  <defs><clipPath id={clip}><rect x="64" y="64" width="896" height="896" rx="230" /></clipPath></defs>
-  <rect x="64" y="64" width="896" height="896" rx="230" fill="var(--logo-tile, var(--text))" />
-  <g clip-path="url(#{clip})">
-    <g transform={FRAME}>
-      <path d={HANDS} fill="var(--logo-hands, var(--bg))" />
-    </g>
-  </g>
-</svg>
+<img
+  class="logo {klass}"
+  src={notesdeskMark}
+  width={size}
+  height={size}
+  alt=""
+  aria-hidden="true"
+  draggable="false"
+/>
+
+<style>
+  .logo {
+    display: block;
+    object-fit: contain;
+    flex: none;
+    border-radius: 22%;
+  }
+  :global(:root[data-theme='dark']) .logo {
+    background: rgba(255, 255, 255, 0.9);
+    padding: 1px;
+  }
+</style>

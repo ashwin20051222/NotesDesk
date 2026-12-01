@@ -2,7 +2,7 @@
   "typeGroups": {
     "basic": "Basic",
     "@basic": "heading of a section in the list of property types (Text, Number, Select…): the everyday ones",
-    "app": "Thought Desk",
+    "app": "NotesDesk",
     "@app": "heading of a section in the list of property types: those tied to the app itself (Course, Tags, Files). It's the app's name, usually kept as it is",
     "advanced": "Advanced",
     "@advanced": "heading of a section in the list of property types: Relation, Rollup, Formula, Button",

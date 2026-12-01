@@ -89,7 +89,7 @@
       "one": "Se exportó {count} página a {folder}",
       "other": "Se exportaron {count} páginas a {folder}"
     },
-    "folderName": "Exportación de Thought Desk {date}",
+    "folderName": "Exportación de NotesDesk {date}",
     "attachmentsFolder": "adjuntos",
     "databasesFolder": "Bases de datos",
     "reservedName": "{name} (página)",

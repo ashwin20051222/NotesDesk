@@ -13,6 +13,7 @@
   import { sidebarSlide } from './lib/motion';
   import { shortcuts, toAccelerator, type ShortcutId } from './lib/shortcuts.svelte';
   import { prefs } from './lib/prefs.svelte';
+  import { aiState, AI_MIN_EDITOR_WIDTH, AI_PANEL_MIN_WIDTH } from './lib/ai/ai.svelte';
   import { store } from './lib/store.svelte';
   import { planner } from './lib/planner.svelte';
   import { library } from './lib/library.svelte';
@@ -117,6 +118,9 @@
     settings: () => (ui.settingsOpen = true),
     help: () => (ui.shortcutsHelp = !ui.shortcutsHelp),
     split: () => split.toggle(),
+    aiPanel: () => aiState.toggle(),
+    aiModelPicker: () => aiState.openModelPicker(),
+    aiCycleEffort: () => aiState.cycleEffort(),
     back: () => store.back(),
     forward: () => store.forward(),
     newTab: () => tabs.newTab(),
@@ -147,10 +151,36 @@
 
   // Split view: hidden while the window is too narrow for two pages.
   let panesWidth = $state(0);
+  let workspaceWidth = $state(0);
   let resizing = $state(false);
   /** The side being worked in, marked so it's clear where typing goes. */
   let activePane = $state<'main' | 'side'>('main');
   const showSplit = $derived(split.open && panesWidth >= 720);
+  const aiPanelMaxWidth = $derived(
+    workspaceWidth > 0 ? Math.max(AI_PANEL_MIN_WIDTH, Math.floor(workspaceWidth * 0.6)) : 720,
+  );
+  const aiPanelClampedWidth = $derived(
+    Math.min(aiPanelMaxWidth, Math.max(AI_PANEL_MIN_WIDTH, prefs.aiPanelWidth)),
+  );
+  const minEditorForDock = $derived(split.open ? 720 : AI_MIN_EDITOR_WIDTH);
+  const aiOverlay = $derived(
+    workspaceWidth > 0 && workspaceWidth - aiPanelClampedWidth < minEditorForDock,
+  );
+
+  // Auto-open on note pages when enabled in Settings, and keep child webviews hidden off note pages / behind overlays.
+  $effect(() => {
+    const id = store.view === 'page' && store.current && store.current.kind !== 'database' ? store.current.id : null;
+    if (id) aiState.syncForPage(id);
+  });
+  $effect(() => {
+    const visibleWeb = aiState.isShowing && prefs.aiMode !== 'api' && !aiState.overlayActive;
+    if (!aiState.isShowing) {
+      if (!prefs.aiKeepWebSessions) void api.aiWebClose().catch(() => {});
+      else void api.aiWebHide().catch(() => {});
+    } else if (prefs.aiMode !== 'api') {
+      void (visibleWeb ? api.aiWebShow() : api.aiWebHide()).catch(() => {});
+    }
+  });
   // While a page is dragged over the page area, the layout shows what a drop
   // would do: the page slides aside to open a slot on the right.
   const previewing = $derived(!showSplit && !!split.preview);
@@ -372,6 +402,7 @@
   {/if}
   <main class="main" class:split={showSplit || previewing}>
     <TitleBar {words} {scrolled} />
+    <div class="workspace" class:ai-left={prefs.aiPanelSide === 'left'} bind:clientWidth={workspaceWidth}>
     <div class="panes" class:split={showSplit || previewing} style:padding-right={makeRoom ? `${makeRoom}px` : null} bind:clientWidth={panesWidth}>
     <!-- Clicking or focusing a side marks it as the one in use (not an action). -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -439,6 +470,12 @@
       </div>
     {/if}
     <SplitDrop tiled={showSplit} narrow={panesWidth < 720} />
+    </div>
+    {#if aiState.isShowing}
+      {#await import('./lib/ai/AiPanel.svelte') then { default: AiPanel }}
+        <AiPanel {workspaceWidth} overlay={aiOverlay} side={prefs.aiPanelSide} />
+      {/await}
+    {/if}
     </div>
   </main>
 </div>
@@ -557,8 +594,18 @@
     flex-direction: column;
     background: var(--bg);
   }
+  .workspace {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .workspace.ai-left {
+    flex-direction: row-reverse;
+  }
   .panes {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     display: flex;
   }

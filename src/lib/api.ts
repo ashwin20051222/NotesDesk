@@ -1,4 +1,4 @@
-import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+import { Channel, invoke, convertFileSrc } from '@tauri-apps/api/core';
 import type {
   Assignment,
   AssignmentPatch,
@@ -31,6 +31,26 @@ import type {
   Property,
   CellValue,
 } from './types';
+import type {
+  AiChatHistory,
+  AiChatSendRequest,
+  AiConnectionTestResult,
+  AiImageGenRequest,
+  AiImageGenResult,
+  AiModelOption,
+  AiProviderSettingsPayload,
+  AiStreamEvent,
+  ApiProviderId,
+  ClipboardSnapshot,
+  InlineConfig,
+  SecretKeyStatus,
+  SecretStatusReport,
+  SelectorHealthReport,
+  WebBounds,
+  WebDiag,
+  WebDiagEvent,
+  WebProviderId,
+} from './ai/types';
 
 export const api = {
   listPages: () => invoke<PageMeta[]>('list_pages'),
@@ -171,6 +191,99 @@ export const api = {
   trashItem: (table: TrashTable, id: string) => invoke<number>('trash_item', { table, id }),
   restoreItem: (table: TrashTable, id: string) => invoke<void>('restore_item', { table, id }),
   deleteItem: (table: TrashTable, id: string) => invoke<void>('delete_item', { table, id }),
+
+  aiSecretStatus: () => invoke<SecretStatusReport>('ai_secret_status'),
+  aiSecretSet: (provider: ApiProviderId, key: string) => invoke<SecretKeyStatus>('ai_secret_set', { provider, key }),
+  aiSecretClear: (provider: ApiProviderId) => invoke<SecretKeyStatus>('ai_secret_clear', { provider }),
+  aiWebOpen: (
+    provider: WebProviderId,
+    customUrl: string | null,
+    bounds: WebBounds,
+    visible = true,
+    extraDomains?: string[],
+  ) => invoke<void>('ai_web_open', { provider, customUrl, bounds, visible, extraDomains }),
+  aiWebRetry: (
+    provider: WebProviderId,
+    customUrl: string | null,
+    bounds: WebBounds,
+    visible = true,
+    extraDomains?: string[],
+  ) => invoke<void>('ai_web_retry', { provider, customUrl, bounds, visible, extraDomains }),
+  aiWebSetBounds: (bounds: WebBounds) => invoke<void>('ai_web_set_bounds', { bounds }),
+  aiWebHide: () => invoke<void>('ai_web_hide'),
+  aiWebShow: () => invoke<void>('ai_web_show'),
+  aiWebClose: (provider?: WebProviderId) => invoke<void>('ai_web_close', { provider: provider ?? null }),
+  aiWebClearData: (provider?: WebProviderId) => invoke<void>('ai_web_clear_data', { provider: provider ?? null }),
+  aiWebEvalSelection: (script: string) => invoke<string>('ai_web_eval_selection', { script }),
+  aiWebDiag: () => invoke<WebDiag>('ai_web_diag'),
+  aiWebDiagEvents: () => invoke<WebDiagEvent[]>('ai_web_diag_events'),
+  aiWebDiagClear: () => invoke<void>('ai_web_diag_clear'),
+  aiWebSetExtraDomains: (domains: string[]) => invoke<string[]>('ai_web_set_extra_domains', { domains }),
+  aiWebSetInlineConfig: (config: InlineConfig) => invoke<void>('ai_web_set_inline_config', { config }),
+  aiWebMarkButtonAdded: (provider: WebProviderId, buttonId: string) =>
+    invoke<boolean>('ai_web_mark_button_added', { provider, buttonId }),
+  aiWebPingSelectors: (provider: WebProviderId) =>
+    invoke<SelectorHealthReport>('ai_web_ping_selectors', { provider }),
+  aiWebReload: () => invoke<void>('ai_web_reload'),
+  aiWebExtractLastReply: (provider: WebProviderId) =>
+    invoke<import('./ai/types').WebExtractResponse>('ai_web_extract_last_reply', { provider }),
+  aiWebExtractSelection: (provider: WebProviderId) =>
+    invoke<import('./ai/types').WebExtractResponse>('ai_web_extract_selection', { provider }),
+  aiWebCollectReplyImages: (provider: WebProviderId) =>
+    invoke<import('./ai/types').WebExtractResponse>('ai_web_collect_reply_images', { provider }),
+  aiWebFillComposer: (provider: WebProviderId, text: string) =>
+    invoke<import('./ai/types').WebFillComposerResponse>('ai_web_fill_composer', { provider, text }),
+  aiReadClipboard: (wantImage = false) => invoke<ClipboardSnapshot>('ai_read_clipboard', { wantImage }),
+  aiChatSend: (request: AiChatSendRequest, onEvent: (ev: AiStreamEvent) => void) => {
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>('ai_chat_send', { request, channel });
+  },
+  aiChatStop: (requestId: string) => invoke<boolean>('ai_chat_stop', { requestId }),
+  aiListModels: (provider: AiProviderSettingsPayload) => invoke<AiModelOption[]>('ai_list_models', { provider }),
+  aiTestConnection: (provider: AiProviderSettingsPayload) =>
+    invoke<AiConnectionTestResult>('ai_test_connection', { provider }),
+  aiGenerateImage: (request: AiImageGenRequest) => invoke<AiImageGenResult>('ai_generate_image', { request }),
+  aiHistoryLoad: (pageId: string) => invoke<AiChatHistory | null>('ai_history_load', { pageId }),
+  aiHistoryNewChat: (
+    pageId: string,
+    defaults?: { provider?: ApiProviderId; model?: string; effort?: string; showReasoning?: boolean },
+  ) =>
+    invoke<AiChatHistory>('ai_history_new_chat', {
+      pageId,
+      provider: defaults?.provider ?? null,
+      model: defaults?.model ?? null,
+      effort: defaults?.effort ?? null,
+      showReasoning: defaults?.showReasoning ?? null,
+    }),
+  aiSetChatOptions: (
+    pageId: string,
+    chatId: string | null,
+    provider: ApiProviderId,
+    model: string,
+    effort: string,
+    showReasoning: boolean,
+  ) =>
+    invoke<AiChatHistory>('ai_set_chat_options', {
+      pageId,
+      chatId,
+      provider,
+      model,
+      effort,
+      showReasoning,
+    }),
+  aiHistoryClear: (pageId: string) => invoke<void>('ai_history_clear', { pageId }),
+  aiHistoryDeleteAll: () => invoke<void>('ai_history_delete_all'),
+  aiMarkAdded: (messageId: string, added: boolean) => invoke<void>('ai_mark_added', { messageId, added }),
+  aiFetchImage: (url: string, alt?: string, messageImageId?: string) =>
+    invoke<FileMeta>('ai_fetch_image', { url, alt: alt ?? null, messageImageId: messageImageId ?? null }),
+  aiSaveImageBytes: (dataBase64: string, mime: string, alt?: string, messageImageId?: string) =>
+    invoke<FileMeta>('ai_save_image_bytes', {
+      dataBase64,
+      mime,
+      alt: alt ?? null,
+      messageImageId: messageImageId ?? null,
+    }),
 };
 
 export function fileUrl(name: string): string {

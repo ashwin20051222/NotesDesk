@@ -7,6 +7,10 @@
   "@splitView": "a second page shown beside the main one: the title bar button that turns it on, and the empty side pane's heading",
   "closeSplitView": "Close split view",
   "@closeSplitView": "button that closes the second page shown beside the main one",
+  "aiPanel": "AI assistant",
+  "@aiPanel": "tooltip and screen-reader name of the title bar button that opens the AI side panel",
+  "closeAiPanel": "Close AI panel",
+  "aiNoteOnly": "Open a note page to use the AI assistant",
   "rowCount": {
     "one": "{count} row",
     "other": "{count} rows"

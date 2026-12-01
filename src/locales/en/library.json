@@ -110,8 +110,8 @@
   "preview": {
     "label": "File preview",
     "unreadable": "This file couldn’t be read.",
-    "missing": "This file is missing from the Thought Desk folder.",
-    "@missing": "in the file preview when the file is gone from the disk; Thought Desk is the app's name, the folder where it keeps its files",
+    "missing": "This file is missing from the NotesDesk folder.",
+    "@missing": "in the file preview when the file is gone from the disk; NotesDesk is the app's name, the folder where it keeps its files",
     "noPreview": "No preview for this kind of file.",
     "openInDefaultApp": "Open in Default App",
     "details": "Details",

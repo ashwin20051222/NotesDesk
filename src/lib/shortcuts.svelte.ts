@@ -25,6 +25,9 @@ export type ShortcutId =
   | 'settings'
   | 'help'
   | 'split'
+  | 'aiPanel'
+  | 'aiModelPicker'
+  | 'aiCycleEffort'
   | 'back'
   | 'forward'
   | 'newTab'
@@ -65,6 +68,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'capture', label: t('settings.commands.capture'), group: 'general', defaults: ['Mod+Shift+Space'], global: true },
   { id: 'sidebar', label: t('settings.commands.sidebar'), group: 'general', defaults: ['Mod+Backslash'] },
   { id: 'split', label: t('settings.commands.split'), group: 'general', defaults: ['Mod+Shift+Backslash'] },
+  { id: 'aiPanel', label: t('settings.commands.aiPanel'), group: 'general', defaults: ['Mod+Shift+KeyA'] },
+  { id: 'aiModelPicker', label: t('settings.commands.aiModelPicker'), group: 'general', defaults: ['Mod+Shift+KeyM'] },
+  { id: 'aiCycleEffort', label: t('settings.commands.aiCycleEffort'), group: 'general', defaults: ['Mod+Shift+KeyR'] },
   { id: 'theme', label: t('settings.commands.theme'), group: 'general', defaults: ['Mod+Shift+KeyL'] },
   { id: 'settings', label: t('common.views.settings'), group: 'general', defaults: ['Mod+Comma'] },
   { id: 'help', label: t('settings.commands.help'), group: 'general', defaults: ['Mod+Slash'] },

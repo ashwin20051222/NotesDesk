@@ -611,6 +611,18 @@ impl Db {
             tx.execute_batch("PRAGMA user_version = 11;")?;
             tx.commit()?;
         }
+        if version < 12 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(crate::ai::history::SCHEMA_V12)?;
+            tx.execute_batch("PRAGMA user_version = 12;")?;
+            tx.commit()?;
+        }
+        if version < 13 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(crate::ai::history::SCHEMA_V13)?;
+            tx.execute_batch("PRAGMA user_version = 13;")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 

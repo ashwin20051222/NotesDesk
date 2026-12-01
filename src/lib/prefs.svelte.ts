@@ -3,6 +3,23 @@
 import { ACCENTS, PALETTES, type Accent, type Palette } from './colors';
 import type { ShortcutId } from './shortcuts.svelte';
 import { oklchHex, parseHex, textOn } from './color-math';
+import {
+  API_PROVIDER_DEFAULTS,
+  DEFAULT_AI_SYSTEM_PROMPT,
+  DEFAULT_INLINE_CONFIG,
+  WEB_PROVIDER_DEFAULTS,
+  type AiMode,
+  type AiPanelSide,
+  type ApiProviderConfig,
+  type ApiProviderId,
+  type CachedProviderModels,
+  type EffortLevel,
+  type InlineConfig,
+  type InsertDestination,
+  type PinnedOrRecentModelRef,
+  type WebProviderConfig,
+  type WebProviderId,
+} from './ai/types';
 
 /** A colour theme made on the wheel: a hue and how strongly it tints. */
 export interface CustomTheme {
@@ -98,6 +115,36 @@ interface Stored {
   activeTab: string | null;
   /** Your page for each live-session invite (or accepted request) until it goes live. */
   coworkPages: Record<string, string>;
+  aiEnabled: boolean;
+  aiPanelOpen: boolean;
+  aiPanelWidth: number;
+  aiPanelSide: AiPanelSide;
+  aiAutoOpen: boolean;
+  aiDefaultMode: AiMode;
+  aiMode: AiMode;
+  aiApiProvider: ApiProviderId;
+  aiProviders: Record<ApiProviderId, ApiProviderConfig>;
+  aiDefaultChatProvider: ApiProviderId;
+  aiDefaultChatModel: string;
+  aiDefaultEffort: EffortLevel;
+  aiDefaultShowReasoning: boolean;
+  aiPinnedModels: PinnedOrRecentModelRef[];
+  aiRecentModels: PinnedOrRecentModelRef[];
+  aiModelCache: Partial<Record<ApiProviderId, CachedProviderModels>>;
+  aiSystemPrompt: string;
+  aiIncludeCourse: boolean;
+  aiIncludeNote: boolean;
+  aiIncludeSelection: boolean;
+  aiMaxContextChars: number;
+  aiInsertDest: InsertDestination;
+  aiSkipPreview: boolean;
+  aiWebProviders: Record<WebProviderId, WebProviderConfig>;
+  aiWebExtraDomains: string[];
+  aiKeepWebSessions: boolean;
+  aiWebInlineConfig: InlineConfig;
+  aiEditDefaultMode: 'review' | 'live';
+  aiEditAllowWebFillComposer: boolean;
+  aiEditShowInlinePreview: boolean;
 }
 
 /** Monday in most of the world, Sunday where the locale says so. */
@@ -155,6 +202,36 @@ const defaults: Stored = {
   activeTab: null,
   coworkPages: {},
   zoom: 1,
+  aiEnabled: true,
+  aiPanelOpen: false,
+  aiPanelWidth: 400,
+  aiPanelSide: 'right',
+  aiAutoOpen: false,
+  aiDefaultMode: 'api',
+  aiMode: 'api',
+  aiApiProvider: 'anthropic',
+  aiProviders: structuredClone(API_PROVIDER_DEFAULTS),
+  aiDefaultChatProvider: 'anthropic',
+  aiDefaultChatModel: '',
+  aiDefaultEffort: 'auto',
+  aiDefaultShowReasoning: false,
+  aiPinnedModels: [],
+  aiRecentModels: [],
+  aiModelCache: {},
+  aiSystemPrompt: DEFAULT_AI_SYSTEM_PROMPT,
+  aiIncludeCourse: true,
+  aiIncludeNote: false,
+  aiIncludeSelection: false,
+  aiMaxContextChars: 12000,
+  aiInsertDest: 'cursor',
+  aiSkipPreview: false,
+  aiWebProviders: structuredClone(WEB_PROVIDER_DEFAULTS),
+  aiWebExtraDomains: [],
+  aiKeepWebSessions: false,
+  aiWebInlineConfig: structuredClone(DEFAULT_INLINE_CONFIG),
+  aiEditDefaultMode: 'review',
+  aiEditAllowWebFillComposer: false,
+  aiEditShowInlinePreview: true,
 };
 
 function read(): Stored {
@@ -176,6 +253,97 @@ function read(): Stored {
       if (!['small', 'default', 'large', 'xlarge'].includes(stored.textSize)) stored.textSize = 'default';
       delete (stored as { smallText?: boolean }).smallText;
       if (typeof stored.zoom !== 'number' || !(stored.zoom >= 0.5 && stored.zoom <= 3)) stored.zoom = 1;
+      if (typeof stored.aiPanelWidth !== 'number' || !(stored.aiPanelWidth >= 320 && stored.aiPanelWidth <= 960)) stored.aiPanelWidth = 400;
+      if (stored.aiPanelSide !== 'left' && stored.aiPanelSide !== 'right') stored.aiPanelSide = 'right';
+      const validModes: AiMode[] = ['api', 'chatgpt', 'claude', 'gemini'];
+      if (!validModes.includes(stored.aiDefaultMode)) stored.aiDefaultMode = 'api';
+      if (!validModes.includes(stored.aiMode)) stored.aiMode = stored.aiDefaultMode;
+      if (!['anthropic', 'openai', 'gemini', 'custom'].includes(stored.aiApiProvider)) stored.aiApiProvider = 'anthropic';
+      if (!['cursor', 'end', 'replace'].includes(stored.aiInsertDest)) stored.aiInsertDest = 'cursor';
+      if (typeof stored.aiMaxContextChars !== 'number' || !(stored.aiMaxContextChars >= 500 && stored.aiMaxContextChars <= 100000)) {
+        stored.aiMaxContextChars = 12000;
+      }
+      stored.aiProviders = {
+        anthropic: { ...API_PROVIDER_DEFAULTS.anthropic, ...(stored.aiProviders?.anthropic ?? {}) },
+        openai: { ...API_PROVIDER_DEFAULTS.openai, ...(stored.aiProviders?.openai ?? {}) },
+        gemini: { ...API_PROVIDER_DEFAULTS.gemini, ...(stored.aiProviders?.gemini ?? {}) },
+        custom: { ...API_PROVIDER_DEFAULTS.custom, ...(stored.aiProviders?.custom ?? {}) },
+      };
+      if (!['anthropic', 'openai', 'gemini', 'custom'].includes(stored.aiDefaultChatProvider)) {
+        stored.aiDefaultChatProvider = stored.aiApiProvider;
+      }
+      if (typeof stored.aiDefaultChatModel !== 'string') stored.aiDefaultChatModel = '';
+      // Preserve prior model choice if migrating from older Settings-only installs.
+      if (!stored.aiDefaultChatModel.trim() && stored.aiProviders[stored.aiDefaultChatProvider]?.model?.trim()) {
+        stored.aiDefaultChatModel = stored.aiProviders[stored.aiDefaultChatProvider].model.trim();
+      }
+      if (!['auto', 'low', 'medium', 'high', 'max'].includes(stored.aiDefaultEffort)) {
+        stored.aiDefaultEffort = 'auto';
+      }
+      stored.aiDefaultShowReasoning = Boolean(stored.aiDefaultShowReasoning);
+      const validRefs = (list: unknown): PinnedOrRecentModelRef[] =>
+        Array.isArray(list)
+          ? list
+              .filter(
+                (x): x is PinnedOrRecentModelRef =>
+                  Boolean(x) &&
+                  typeof x === 'object' &&
+                  ['anthropic', 'openai', 'gemini', 'custom'].includes((x as PinnedOrRecentModelRef).provider) &&
+                  typeof (x as PinnedOrRecentModelRef).model === 'string' &&
+                  (x as PinnedOrRecentModelRef).model.trim().length > 0,
+              )
+              .map((x) => ({
+                provider: x.provider,
+                model: x.model.trim(),
+                ...(typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
+              }))
+          : [];
+      stored.aiPinnedModels = validRefs(stored.aiPinnedModels);
+      stored.aiRecentModels = validRefs(stored.aiRecentModels).slice(0, 5);
+      if (!stored.aiModelCache || typeof stored.aiModelCache !== 'object' || Array.isArray(stored.aiModelCache)) {
+        stored.aiModelCache = {};
+      }
+      stored.aiWebProviders = {
+        chatgpt: { ...WEB_PROVIDER_DEFAULTS.chatgpt, ...(stored.aiWebProviders?.chatgpt ?? {}) },
+        claude: { ...WEB_PROVIDER_DEFAULTS.claude, ...(stored.aiWebProviders?.claude ?? {}) },
+        gemini: { ...WEB_PROVIDER_DEFAULTS.gemini, ...(stored.aiWebProviders?.gemini ?? {}) },
+      };
+      if (!Array.isArray(stored.aiWebExtraDomains)) {
+        stored.aiWebExtraDomains = [];
+      } else {
+        stored.aiWebExtraDomains = stored.aiWebExtraDomains
+          .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+          .map((d) => d.trim().toLowerCase());
+      }
+      if (typeof stored.aiSystemPrompt !== 'string' || !stored.aiSystemPrompt.trim()) {
+        stored.aiSystemPrompt = DEFAULT_AI_SYSTEM_PROMPT;
+      }
+      const rawInline = stored.aiWebInlineConfig as Partial<InlineConfig> | undefined;
+      stored.aiWebInlineConfig = {
+        enabled: typeof rawInline?.enabled === 'boolean' ? rawInline.enabled : DEFAULT_INLINE_CONFIG.enabled,
+        providers: {
+          chatgpt: rawInline?.providers?.chatgpt ?? DEFAULT_INLINE_CONFIG.providers.chatgpt,
+          claude: rawInline?.providers?.claude ?? DEFAULT_INLINE_CONFIG.providers.claude,
+          gemini: rawInline?.providers?.gemini ?? DEFAULT_INLINE_CONFIG.providers.gemini,
+        },
+        features: {
+          message: rawInline?.features?.message ?? DEFAULT_INLINE_CONFIG.features.message,
+          code: rawInline?.features?.code ?? DEFAULT_INLINE_CONFIG.features.code,
+          image: rawInline?.features?.image ?? DEFAULT_INLINE_CONFIG.features.image,
+          selection: rawInline?.features?.selection ?? DEFAULT_INLINE_CONFIG.features.selection,
+        },
+        style: rawInline?.style === 'icon-label' ? 'icon-label' : 'icon',
+        adapters:
+          rawInline?.adapters && typeof rawInline.adapters === 'object' && !Array.isArray(rawInline.adapters)
+            ? rawInline.adapters
+            : null,
+      };
+      if (stored.aiEditDefaultMode !== 'review' && stored.aiEditDefaultMode !== 'live') {
+        stored.aiEditDefaultMode = 'review';
+      }
+      stored.aiEditAllowWebFillComposer = Boolean(stored.aiEditAllowWebFillComposer);
+      stored.aiEditShowInlinePreview =
+        typeof parsed?.aiEditShowInlinePreview === 'boolean' ? parsed.aiEditShowInlinePreview : true;
       return stored;
     }
   } catch {
@@ -227,6 +395,36 @@ class Prefs {
   shortcuts = $state<Partial<Record<ShortcutId, string | null>>>(this.#initial.shortcuts);
   customTheme = $state<CustomTheme>(this.#initial.customTheme);
   customAccent = $state<CustomAccent>(this.#initial.customAccent);
+  aiEnabled = $state(this.#initial.aiEnabled);
+  aiPanelOpen = $state(this.#initial.aiPanelOpen);
+  aiPanelWidth = $state(this.#initial.aiPanelWidth);
+  aiPanelSide = $state<AiPanelSide>(this.#initial.aiPanelSide);
+  aiAutoOpen = $state(this.#initial.aiAutoOpen);
+  aiDefaultMode = $state<AiMode>(this.#initial.aiDefaultMode);
+  aiMode = $state<AiMode>(this.#initial.aiMode);
+  aiApiProvider = $state<ApiProviderId>(this.#initial.aiApiProvider);
+  aiProviders = $state<Record<ApiProviderId, ApiProviderConfig>>(this.#initial.aiProviders);
+  aiDefaultChatProvider = $state<ApiProviderId>(this.#initial.aiDefaultChatProvider);
+  aiDefaultChatModel = $state(this.#initial.aiDefaultChatModel);
+  aiDefaultEffort = $state<EffortLevel>(this.#initial.aiDefaultEffort);
+  aiDefaultShowReasoning = $state(this.#initial.aiDefaultShowReasoning);
+  aiPinnedModels = $state<PinnedOrRecentModelRef[]>(this.#initial.aiPinnedModels);
+  aiRecentModels = $state<PinnedOrRecentModelRef[]>(this.#initial.aiRecentModels);
+  aiModelCache = $state<Partial<Record<ApiProviderId, CachedProviderModels>>>(this.#initial.aiModelCache);
+  aiSystemPrompt = $state(this.#initial.aiSystemPrompt);
+  aiIncludeCourse = $state(this.#initial.aiIncludeCourse);
+  aiIncludeNote = $state(this.#initial.aiIncludeNote);
+  aiIncludeSelection = $state(this.#initial.aiIncludeSelection);
+  aiMaxContextChars = $state(this.#initial.aiMaxContextChars);
+  aiInsertDest = $state<InsertDestination>(this.#initial.aiInsertDest);
+  aiSkipPreview = $state(this.#initial.aiSkipPreview);
+  aiWebProviders = $state<Record<WebProviderId, WebProviderConfig>>(this.#initial.aiWebProviders);
+  aiWebExtraDomains = $state<string[]>(this.#initial.aiWebExtraDomains);
+  aiKeepWebSessions = $state(this.#initial.aiKeepWebSessions);
+  aiWebInlineConfig = $state<InlineConfig>(this.#initial.aiWebInlineConfig);
+  aiEditDefaultMode = $state<'review' | 'live'>(this.#initial.aiEditDefaultMode);
+  aiEditAllowWebFillComposer = $state(this.#initial.aiEditAllowWebFillComposer);
+  aiEditShowInlinePreview = $state(this.#initial.aiEditShowInlinePreview);
 
   systemDark = $state(darkQuery.matches);
   resolvedTheme = $derived<'light' | 'dark'>(
@@ -278,6 +476,36 @@ class Prefs {
       activeTab: this.activeTab,
       coworkPages: this.coworkPages,
       zoom: this.zoom,
+      aiEnabled: this.aiEnabled,
+      aiPanelOpen: this.aiPanelOpen,
+      aiPanelWidth: this.aiPanelWidth,
+      aiPanelSide: this.aiPanelSide,
+      aiAutoOpen: this.aiAutoOpen,
+      aiDefaultMode: this.aiDefaultMode,
+      aiMode: this.aiMode,
+      aiApiProvider: this.aiApiProvider,
+      aiProviders: $state.snapshot(this.aiProviders),
+      aiDefaultChatProvider: this.aiDefaultChatProvider,
+      aiDefaultChatModel: this.aiDefaultChatModel,
+      aiDefaultEffort: this.aiDefaultEffort,
+      aiDefaultShowReasoning: this.aiDefaultShowReasoning,
+      aiPinnedModels: $state.snapshot(this.aiPinnedModels),
+      aiRecentModels: $state.snapshot(this.aiRecentModels),
+      aiModelCache: $state.snapshot(this.aiModelCache),
+      aiSystemPrompt: this.aiSystemPrompt,
+      aiIncludeCourse: this.aiIncludeCourse,
+      aiIncludeNote: this.aiIncludeNote,
+      aiIncludeSelection: this.aiIncludeSelection,
+      aiMaxContextChars: this.aiMaxContextChars,
+      aiInsertDest: this.aiInsertDest,
+      aiSkipPreview: this.aiSkipPreview,
+      aiWebProviders: $state.snapshot(this.aiWebProviders),
+      aiWebExtraDomains: $state.snapshot(this.aiWebExtraDomains),
+      aiKeepWebSessions: this.aiKeepWebSessions,
+      aiWebInlineConfig: $state.snapshot(this.aiWebInlineConfig),
+      aiEditDefaultMode: this.aiEditDefaultMode,
+      aiEditAllowWebFillComposer: this.aiEditAllowWebFillComposer,
+      aiEditShowInlinePreview: this.aiEditShowInlinePreview,
     };
   }
 }

@@ -138,9 +138,9 @@
     "title": "Quick Capture",
     "@title": "Settings: heading of the section about Quick Capture, the small window for jotting down a note or to-do (a feature name)",
     "anywhere": "Capture from anywhere",
-    "anywhereHint": "{shortcut} opens Quick Capture even when Thought Desk is in the background",
+    "anywhereHint": "{shortcut} opens Quick Capture even when NotesDesk is in the background",
     "@anywhereHint": "Settings → Quick Capture; {shortcut} is the keys that open it, like Ctrl+Shift+Space",
-    "anywhereHintNoShortcut": "Its shortcut opens Quick Capture even when Thought Desk is in the background"
+    "anywhereHintNoShortcut": "Its shortcut opens Quick Capture even when NotesDesk is in the background"
   },
   "calendar": {
     "title": "Calendar",
@@ -220,10 +220,10 @@
     "change": "Change…",
     "@change": "Settings → Storage → Location: button that picks another folder to keep the notes in",
     "missing": "Chosen folder not found",
-    "missingHint": "{path} wasn't there when Thought Desk started, so these are the notes in its own folder. Connect the drive and restart, or keep using this folder.",
+    "missingHint": "{path} wasn't there when NotesDesk started, so these are the notes in its own folder. Connect the drive and restart, or keep using this folder.",
     "@missingHint": "Settings → Storage, when the folder chosen for the notes is missing (an unplugged drive); {path} is that folder's path",
     "useThisFolder": "Use This Folder",
-    "ownFolder": "Thought Desk's own folder",
+    "ownFolder": "NotesDesk's own folder",
     "useDefault": "Use Default",
     "export": "Export All Notes",
     "exportHint": "Every page as a Markdown file, in folders like the sidebar, with databases as CSV and the files they use.",
@@ -233,7 +233,7 @@
     "@note": "Settings → Storage, under the section; “Change…” in brackets is the button above that picks another folder (storage.change): write it the same way"
   },
   "about": {
-    "version": "Thought Desk {version}",
+    "version": "NotesDesk {version}",
     "@version": "Settings, at the bottom: the app's name and version; {version} is the version number, like 0.8.0",
     "updating": "Updating…",
     "@updating": "Settings, at the bottom: shown while an update is downloading",
@@ -311,6 +311,9 @@
     "@capture": "the command that opens Quick Capture, the small window for jotting down a note or to-do (a feature name)",
     "sidebar": "Show or hide the sidebar",
     "split": "Split view (a second page beside this one)",
+    "aiPanel": "Toggle AI panel",
+    "aiModelPicker": "Open AI model picker",
+    "aiCycleEffort": "Cycle AI effort level",
     "theme": "Light or dark",
     "help": "Keyboard shortcuts",
     "back": "Back",

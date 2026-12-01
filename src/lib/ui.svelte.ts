@@ -88,7 +88,8 @@ class UI {
   searchOpen = $state(false);
   settingsOpen = $state(false);
   /** A part of Settings to scroll to when it opens. */
-  settingsSection = $state<'keyboard' | null>(null);
+  settingsSection = $state<'keyboard' | 'ai' | null>(null);
+  settingsAiProvider = $state<'anthropic' | 'openai' | 'gemini' | 'custom' | null>(null);
   shortcutsHelp = $state(false);
   trashOpen = $state(false);
   menu = $state<MenuState | null>(null);

@@ -15,7 +15,9 @@
     "database": "Database",
     "@database": "button under an empty page that puts a new database (a table, board or tracker) in it; a noun",
     "databaseHint": "A table, board or tracker in this page",
-    "@databaseHint": "tooltip of the Database button under an empty page"
+    "@databaseHint": "tooltip of the Database button under an empty page",
+    "askAi": "Ask AI",
+    "askAiHint": "Open the AI assistant beside this note"
   },
   "menu": {
     "addToFavorites": "Add to Favorites",
@@ -148,8 +150,8 @@
       "other": "Exported {count} pages to {folder}"
     },
     "@done": "message after every note was exported; {count} counts the pages and databases written, {folder} is the new folder's name in Downloads",
-    "folderName": "Thought Desk export {date}",
-    "@folderName": "name of the folder an export of all notes makes in Downloads; {date} is the day, written 2026-10-27. Keep Thought Desk (the app's name). Avoid / \\ : * ? \" < > |",
+    "folderName": "NotesDesk export {date}",
+    "@folderName": "name of the folder an export of all notes makes in Downloads; {date} is the day, written 2026-10-27. Keep NotesDesk (the app's name). Avoid / \\ : * ? \" < > |",
     "attachmentsFolder": "attachments",
     "@attachmentsFolder": "name of the folder in an export of all notes that holds the pictures and files the pages use; lowercase, as note apps like Obsidian name it. Avoid / \\ : * ? \" < > |",
     "databasesFolder": "Databases",
@@ -217,7 +219,7 @@
     "@askTitle": "title of the page the Galaxy view shows until it’s turned on",
     "askText": "Every page becomes a star and every link a line between them, in a galaxy shaped just for your notes. Short notes shine red, long ones blue.",
     "@askText": "text under the title of the page the Galaxy view shows until it’s turned on: what the Galaxy is",
-    "askCost": "The Galaxy uses more memory than the rest of Thought Desk while it’s open, up to a few hundred MB with thousands of pages. It’s given back when you leave.",
+    "askCost": "The Galaxy uses more memory than the rest of NotesDesk while it’s open, up to a few hundred MB with thousands of pages. It’s given back when you leave.",
     "@askCost": "small print under the buttons of the page the Galaxy view shows until it’s turned on; MB is megabytes, written as your language writes it",
     "turnOn": "Turn on Galaxy",
     "@turnOn": "button that turns the Galaxy view on (a verb phrase); Galaxy is the view’s name",

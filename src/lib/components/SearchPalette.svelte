@@ -22,6 +22,8 @@
   import { store } from '../store.svelte';
   import { tags } from '../tags.svelte';
   import { ui } from '../ui.svelte';
+  import { prefs } from '../prefs.svelte';
+  import { aiState } from '../ai/ai.svelte';
   import { formatBytes, relativeTime } from '../time';
   import { searchText, t, tEn, type TextKey } from '../i18n';
   import { fmt } from '../i18n/format';
@@ -162,6 +164,7 @@
     command('newDatabase', 'onboarding.search.commands.newDatabase', 'onboarding.search.commands.newDatabaseWords', 'database', () => (ui.newDatabase = { parentId: null })),
     command('importSheet', 'onboarding.search.commands.importSpreadsheet', 'onboarding.search.commands.importSpreadsheetWords', 'upload', () => (ui.newDatabase = { parentId: null })),
     command('settings', 'common.views.settings', 'onboarding.search.commands.settingsWords', 'settings', () => (ui.settingsOpen = true)),
+    ...(prefs.aiEnabled ? [command('aiPanel', 'onboarding.search.commands.aiPanel', 'onboarding.search.commands.aiPanelWords', 'sparkle', () => aiState.toggle())] : []),
     command('shortcuts', 'onboarding.search.commands.shortcuts', 'onboarding.search.commands.shortcutsWords', 'keyboard', () => (ui.shortcutsHelp = true)),
     command('trash', 'common.views.trash', 'onboarding.search.commands.trashWords', 'trash', () => (ui.trashOpen = true)),
   ];

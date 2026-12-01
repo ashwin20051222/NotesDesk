@@ -1,6 +1,6 @@
 {
-  "welcome": "Welcome to Thought Desk",
-  "@welcome": "heading of the first screen a new install shows, also that screen's name for screen readers. Thought Desk is the app's name: keep it as it is",
+  "welcome": "Welcome to NotesDesk",
+  "@welcome": "heading of the first screen a new install shows, also that screen's name for screen readers. NotesDesk is the app's name: keep it as it is",
   "lead": "Your notes, classes and deadlines in one quiet place. Everything stays on this computer.",
   "@lead": "line under the welcome heading",
   "nameLabel": "What should we call you?",
@@ -68,8 +68,8 @@
   "@skip": "button on the first welcome step while no name is typed: goes on without one",
   "continue": "Continue",
   "@continue": "button that goes on to the next welcome step",
-  "start": "Start using Thought Desk",
-  "@start": "button on the last welcome step that closes it and opens Home. Thought Desk is the app's name: keep it as it is",
+  "start": "Start using NotesDesk",
+  "@start": "button on the last welcome step that closes it and opens Home. NotesDesk is the app's name: keep it as it is",
   "stepOf": "Step {step} of {total}",
   "@stepOf": "screen-reader name of the dots that show progress through the welcome; {step} is the current step's number, {total} how many steps there are",
   "search": {
@@ -152,6 +152,10 @@
       "@shortcuts": "command in search that shows the list of keyboard shortcuts",
       "shortcutsWords": "keys hotkeys help cheat sheet",
       "@shortcutsWords": "search words (never shown) that also find Keyboard Shortcuts, separated by spaces",
+      "aiPanel": "Toggle AI Panel",
+      "@aiPanel": "command in search that opens or closes the AI side panel beside the open note",
+      "aiPanelWords": "ai assistant chatgpt claude gemini ask",
+      "@aiPanelWords": "search words (never shown) that also find Toggle AI Panel, separated by spaces",
       "trashWords": "deleted restore",
       "@trashWords": "search words (never shown) that also find the Trash command, separated by spaces"
     },

@@ -8,6 +8,7 @@
   import { changeLook } from '../look-transition';
   import { drag, dragLater, endDrag, pageDragImage } from './TreeItem.svelte';
   import { prefs, type Theme } from '../prefs.svelte';
+  import { aiState } from '../ai/ai.svelte';
   import { store } from '../store.svelte';
   import { ui } from '../ui.svelte';
   import { relativeWhen } from '../time';
@@ -216,6 +217,19 @@
     <span class="divider"></span>
   {/if}
   <div class="app-tools">
+    {#if prefs.aiEnabled}
+      <button
+        class="icon-btn"
+        class:on={aiState.isShowing}
+        onclick={() => aiState.toggle()}
+        data-tip={aiState.isShowing ? t('shell.closeAiPanel') : t('shell.aiPanel')}
+        data-tip-key={shortcuts.label('aiPanel')}
+        aria-label={t('shell.aiPanel')}
+        aria-pressed={aiState.isShowing}
+      >
+        <Icon name="sparkle" size={15} />
+      </button>
+    {/if}
     <button class="icon-btn" class:on={split.open} onclick={() => split.toggle()} data-tip={split.open ? t('shell.closeSplitView') : t('shell.splitView')} data-tip-key={shortcuts.label('split')} aria-label={t('shell.splitView')} aria-pressed={split.open}>
       <Icon name="split" size={15} />
     </button>

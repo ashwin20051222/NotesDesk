@@ -1,0 +1,146 @@
+{
+  "chatgpt": {
+    "container": ["main", "[role=\"presentation\"]"],
+    "message": [
+      "[data-message-author-role=\"assistant\"]",
+      "article[data-testid^=\"conversation-turn-\"] [data-message-author-role=\"assistant\"]",
+      "section[data-testid^=\"conversation-turn-\"] [data-message-author-role=\"assistant\"]",
+      "article[data-turn=\"assistant\"]"
+    ],
+    "userExclude": [
+      "[data-message-author-role=\"user\"]",
+      "article[data-turn=\"user\"]"
+    ],
+    "streaming": [
+      ".result-streaming",
+      "[data-streaming=\"true\"]",
+      "[data-is-streaming=\"true\"]"
+    ],
+    "stopStreamingGlobal": [
+      "button[data-testid=\"stop-button\"]",
+      "button[aria-label=\"Stop streaming\"]"
+    ],
+    "content": [".markdown", ".prose", "[data-message-id]"],
+    "actionRow": [
+      "[data-testid=\"copy-turn-action-button\"]",
+      "button[aria-label=\"Copy\"]",
+      "button[aria-label=\"Copy response\"]",
+      "div[aria-label=\"Response actions\"]"
+    ],
+    "codeBlock": ["pre"],
+    "adExclude": [
+      "[data-testid*=\"sponsored\" i]",
+      "[data-testid*=\"promotion\" i]",
+      "[data-testid*=\"upsell\" i]",
+      "[data-testid*=\"sources\" i]",
+      "[data-testid*=\"suggested\" i]",
+      "[data-ad]",
+      "[data-sponsored]",
+      "[aria-label*=\"Sponsored\" i]",
+      "[aria-label*=\"Advertisement\" i]",
+      "[aria-label*=\"Sources\" i]",
+      "aside[aria-label*=\"Ad\" i]"
+    ],
+    "composer": [
+      "#prompt-textarea",
+      "textarea[name=\"prompt-textarea\"]",
+      "div#prompt-textarea[contenteditable=\"true\"]",
+      "form textarea"
+    ]
+  },
+  "claude": {
+    "container": ["main", "[data-testid=\"conversation-view\"]"],
+    "message": [
+      "[data-testid=\"assistant-message\"]",
+      "div.font-claude-response",
+      "div.font-claude-message",
+      "[data-is-streaming=\"false\"]"
+    ],
+    "userExclude": [
+      "[data-testid=\"user-message\"]",
+      ".font-user-message"
+    ],
+    "streaming": [
+      "[data-is-streaming=\"true\"]",
+      "[data-testid=\"stop-generating-button\"]"
+    ],
+    "stopStreamingGlobal": [
+      "[data-testid=\"stop-generating-button\"]",
+      "button[aria-label*=\"Stop\" i]"
+    ],
+    "content": [
+      ".standard-markdown",
+      ".progressive-markdown",
+      ".prose",
+      ".font-claude-response-body"
+    ],
+    "actionRow": [
+      "button[data-testid=\"action-bar-copy\"]",
+      "button[aria-label=\"Copy\"]",
+      "[aria-label=\"Message actions\"]"
+    ],
+    "codeBlock": ["pre"],
+    "adExclude": [
+      "[data-testid*=\"upsell\" i]",
+      "[data-testid*=\"banner\" i]",
+      "[data-testid*=\"sources\" i]",
+      "[aria-label*=\"Claim offer\" i]"
+    ],
+    "composer": [
+      "div[contenteditable=\"true\"].ProseMirror",
+      "fieldset div[contenteditable=\"true\"]",
+      "div[role=\"textbox\"][contenteditable=\"true\"]",
+      "textarea"
+    ]
+  },
+  "gemini": {
+    "container": ["infinite-scroller", "chat-window-content", "main"],
+    "message": [
+      "model-response",
+      ".response-container",
+      "message-content"
+    ],
+    "userExclude": [
+      "user-query",
+      ".user-query-container"
+    ],
+    "streaming": [
+      "model-response[aria-busy=\"true\"]",
+      ".response-container.loading",
+      "mat-progress-spinner",
+      ".avatar_spinner_animation"
+    ],
+    "stopStreamingGlobal": [
+      "button[aria-label*=\"Stop\" i]",
+      "button[aria-label*=\"Cancel\" i]"
+    ],
+    "content": [
+      "message-content .markdown",
+      "message-content",
+      ".model-response-text",
+      ".markdown"
+    ],
+    "actionRow": [
+      "message-actions .actions-container",
+      "message-actions .buttons-container",
+      "copy-button",
+      "button[data-test-id=\"copy-button\"]",
+      "button[aria-label*=\"Copy\" i]"
+    ],
+    "codeBlock": ["code-block", "pre"],
+    "adExclude": [
+      "hallucination-disclaimer",
+      "[data-ad]",
+      "[aria-label*=\"Sponsored\" i]",
+      "[aria-label*=\"Sources\" i]",
+      "search-chip-bar"
+    ],
+    "composer": [
+      "rich-textarea div.ql-editor[contenteditable=\"true\"]",
+      "div.ql-editor[contenteditable=\"true\"]",
+      "div[role=\"textbox\"][contenteditable=\"true\"]",
+      "textarea"
+    ]
+  }
+}
+

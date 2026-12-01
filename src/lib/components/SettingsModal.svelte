@@ -7,6 +7,7 @@
   import Swatches from '../ui/Swatches.svelte';
   import Switch from '../ui/Switch.svelte';
   import ColorWheel from '../ui/ColorWheel.svelte';
+  import SettingsAiSection from './SettingsAiSection.svelte';
   import ShortcutsEditor from './ShortcutsEditor.svelte';
   import { oklchHex, parseHex, rgbToOklch } from '../color-math';
   import { shortcuts } from '../shortcuts.svelte';
@@ -57,7 +58,14 @@
   onMount(() => {
     api.dataInfo().then((d) => (info = d), ui.error);
     if (ui.settingsSection) {
-      document.getElementById(`settings-${ui.settingsSection}`)?.scrollIntoView({ block: 'start' });
+      const targetId =
+        ui.settingsSection === 'ai' && ui.settingsAiProvider
+          ? `ai-provider-${ui.settingsAiProvider}`
+          : `settings-${ui.settingsSection}`;
+      requestAnimationFrame(() => {
+        const el = document.getElementById(targetId) ?? document.getElementById(`settings-${ui.settingsSection}`);
+        el?.scrollIntoView({ block: 'start' });
+      });
       ui.settingsSection = null;
     }
     // Settings is the most expensive screen to draw. Chromium keeps those
@@ -585,6 +593,8 @@
       {/if}
     </div>
     <p class="group-note">{t('settings.storage.note')}</p>
+
+    <SettingsAiSection />
 
     <ShortcutsEditor />
 

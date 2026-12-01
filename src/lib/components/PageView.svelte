@@ -10,6 +10,8 @@
   import { randomIcon } from '../page-icon';
   import { store } from '../store.svelte';
   import { ui } from '../ui.svelte';
+  import { prefs } from '../prefs.svelte';
+  import { aiState } from '../ai/ai.svelte';
   import { STARTERS, type Starter } from '../editor/starters';
   import type { JSONContent } from '@tiptap/core';
   import type { Page } from '../types';
@@ -157,6 +159,9 @@
         <button class="starter" onclick={() => useStarter(s)} data-tip={s.hint}><span class="starter-icon"><PageIcon icon={s.icon} /></span>{s.label}</button>
       {/each}
       <button class="starter" onclick={startDatabase} data-tip={t('pages.starters.databaseHint')}><Icon name="database" size={14} />{t('pages.starters.database')}</button>
+      {#if prefs.aiEnabled}
+        <button class="starter" onclick={() => aiState.open()} data-tip={t('pages.starters.askAiHint')}><Icon name="sparkle" size={14} />{t('pages.starters.askAi')}</button>
+      {/if}
     </div>
   {/if}
 

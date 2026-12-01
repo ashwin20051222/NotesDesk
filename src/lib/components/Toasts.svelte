@@ -40,11 +40,12 @@
   .toast {
     pointer-events: auto;
     display: flex;
-    align-items: center;
-    gap: 4px;
-    height: 40px;
+    align-items: flex-start;
+    gap: 6px;
+    min-height: 40px;
+    height: auto;
     max-width: min(560px, calc(100vw - 32px));
-    padding: 0 6px 0 16px;
+    padding: 8px 8px 8px 16px;
     border-radius: 20px;
     background: color-mix(in srgb, var(--ink) 92%, transparent);
     -webkit-backdrop-filter: blur(20px) saturate(0.2);
@@ -55,12 +56,17 @@
     box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.12);
   }
   .msg {
-    margin-right: 6px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-right: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+    max-height: 96px;
+    overflow-y: auto;
   }
   .act {
+    flex-shrink: 0;
     height: 28px;
     padding: 0 12px;
     border-radius: 14px;
@@ -73,6 +79,7 @@
     background: color-mix(in srgb, var(--on-ink) 22%, transparent);
   }
   .x {
+    flex-shrink: 0;
     display: grid;
     place-items: center;
     width: 28px;

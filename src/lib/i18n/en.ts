@@ -5,6 +5,7 @@
  * A new area needs its file here and in every other language's folder.
  */
 import common from '../../locales/en/common.json';
+import ai from '../../locales/en/ai.json';
 import app from '../../locales/en/app.json';
 import shell from '../../locales/en/shell.json';
 import settings from '../../locales/en/settings.json';
@@ -22,5 +23,5 @@ import dbViews from '../../locales/en/dbViews.json';
 import dbEdit from '../../locales/en/dbEdit.json';
 import dbAuto from '../../locales/en/dbAuto.json';
 
-export const en = { common, app, shell, settings, onboarding, pages, editor, blocks, planner, sheets, library, social, database, dbTable, dbViews, dbEdit, dbAuto };
+export const en = { common, ai, app, shell, settings, onboarding, pages, editor, blocks, planner, sheets, library, social, database, dbTable, dbViews, dbEdit, dbAuto };
 export type Messages = typeof en;
