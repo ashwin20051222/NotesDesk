@@ -4,6 +4,11 @@ import { ACCENTS, PALETTES, type Accent, type Palette } from './colors';
 import type { ShortcutId } from './shortcuts.svelte';
 import { oklchHex, parseHex, textOn } from './color-math';
 import {
+  MAX_BROWSER_TABS,
+  isBrowserTabId,
+  sanitizeStoredBrowserUrl,
+} from './ai/browserTabs';
+import {
   API_PROVIDER_DEFAULTS,
   DEFAULT_AI_SYSTEM_PROMPT,
   DEFAULT_INLINE_CONFIG,
@@ -12,7 +17,9 @@ import {
   type AiPanelSide,
   type ApiProviderConfig,
   type ApiProviderId,
+  type BrowserTabRecord,
   type CachedProviderModels,
+  type DefaultAiMode,
   type EffortLevel,
   type InlineConfig,
   type InsertDestination,
@@ -139,6 +146,7 @@ interface Stored {
   aiInsertDest: InsertDestination;
   aiSkipPreview: boolean;
   aiWebProviders: Record<WebProviderId, WebProviderConfig>;
+  aiBrowserTabs: BrowserTabRecord[];
   aiWebExtraDomains: string[];
   aiKeepWebSessions: boolean;
   aiWebInlineConfig: InlineConfig;
@@ -226,6 +234,7 @@ const defaults: Stored = {
   aiInsertDest: 'cursor',
   aiSkipPreview: false,
   aiWebProviders: structuredClone(WEB_PROVIDER_DEFAULTS),
+  aiBrowserTabs: [],
   aiWebExtraDomains: [],
   aiKeepWebSessions: false,
   aiWebInlineConfig: structuredClone(DEFAULT_INLINE_CONFIG),
@@ -255,9 +264,31 @@ function read(): Stored {
       if (typeof stored.zoom !== 'number' || !(stored.zoom >= 0.5 && stored.zoom <= 3)) stored.zoom = 1;
       if (typeof stored.aiPanelWidth !== 'number' || !(stored.aiPanelWidth >= 320 && stored.aiPanelWidth <= 960)) stored.aiPanelWidth = 400;
       if (stored.aiPanelSide !== 'left' && stored.aiPanelSide !== 'right') stored.aiPanelSide = 'right';
-      const validModes: AiMode[] = ['api', 'chatgpt', 'claude', 'gemini'];
-      if (!validModes.includes(stored.aiDefaultMode)) stored.aiDefaultMode = 'api';
-      if (!validModes.includes(stored.aiMode)) stored.aiMode = stored.aiDefaultMode;
+      const validDefaultModes: DefaultAiMode[] = ['api', 'chatgpt', 'claude', 'gemini'];
+      if (!validDefaultModes.includes(stored.aiDefaultMode as DefaultAiMode)) stored.aiDefaultMode = 'api';
+      const seenTabIds = new Set<string>();
+      stored.aiBrowserTabs = Array.isArray(stored.aiBrowserTabs)
+        ? stored.aiBrowserTabs
+            .filter((item): item is BrowserTabRecord => {
+              if (!item || typeof item !== 'object') return false;
+              const id = (item as BrowserTabRecord).id;
+              if (!isBrowserTabId(id) || seenTabIds.has(id)) return false;
+              seenTabIds.add(id);
+              return true;
+            })
+            .slice(0, MAX_BROWSER_TABS)
+            .map((item) => ({
+              id: item.id,
+              title: typeof item.title === 'string' ? item.title.trim() : '',
+              url: sanitizeStoredBrowserUrl(item.url),
+              createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+            }))
+        : [];
+      const validBrowserMode =
+        isBrowserTabId(stored.aiMode) && stored.aiBrowserTabs.some((tab) => tab.id === stored.aiMode);
+      if (!validDefaultModes.includes(stored.aiMode as DefaultAiMode) && !validBrowserMode) {
+        stored.aiMode = stored.aiDefaultMode;
+      }
       if (!['anthropic', 'openai', 'gemini', 'custom'].includes(stored.aiApiProvider)) stored.aiApiProvider = 'anthropic';
       if (!['cursor', 'end', 'replace'].includes(stored.aiInsertDest)) stored.aiInsertDest = 'cursor';
       if (typeof stored.aiMaxContextChars !== 'number' || !(stored.aiMaxContextChars >= 500 && stored.aiMaxContextChars <= 100000)) {
@@ -419,6 +450,7 @@ class Prefs {
   aiInsertDest = $state<InsertDestination>(this.#initial.aiInsertDest);
   aiSkipPreview = $state(this.#initial.aiSkipPreview);
   aiWebProviders = $state<Record<WebProviderId, WebProviderConfig>>(this.#initial.aiWebProviders);
+  aiBrowserTabs = $state<BrowserTabRecord[]>(this.#initial.aiBrowserTabs);
   aiWebExtraDomains = $state<string[]>(this.#initial.aiWebExtraDomains);
   aiKeepWebSessions = $state(this.#initial.aiKeepWebSessions);
   aiWebInlineConfig = $state<InlineConfig>(this.#initial.aiWebInlineConfig);
@@ -500,6 +532,7 @@ class Prefs {
       aiInsertDest: this.aiInsertDest,
       aiSkipPreview: this.aiSkipPreview,
       aiWebProviders: $state.snapshot(this.aiWebProviders),
+      aiBrowserTabs: $state.snapshot(this.aiBrowserTabs),
       aiWebExtraDomains: $state.snapshot(this.aiWebExtraDomains),
       aiKeepWebSessions: this.aiKeepWebSessions,
       aiWebInlineConfig: $state.snapshot(this.aiWebInlineConfig),

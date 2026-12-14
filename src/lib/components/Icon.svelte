@@ -152,6 +152,8 @@
     lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     square: '<rect width="14" height="14" x="5" y="5" rx="2"/>',
     'arrow-up-right': '<path d="M7 17 17 7"/><path d="M7 7h10v10"/>',
+    pip: '<rect width="20" height="14" x="2" y="4" rx="2"/><rect width="8" height="6" x="12" y="10" rx="1" fill="currentColor" fill-opacity=".22"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18"/><path d="M12 3a14 14 0 0 1 0 18"/>',
   };
 </script>
 

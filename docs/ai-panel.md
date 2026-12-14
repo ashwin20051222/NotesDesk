@@ -284,4 +284,40 @@ Run on the release build (`npm run bundle -- --no-bundle && ./src-tauri/target/r
 - **Real external API / binary checks**: NVIDIA streaming verified live against saved keyring `ai.custom` (`nvidia/nemotron-3.5-lightning-30b-a3b`, reasoning + content SSE deltas); Rust unit suite & `clippy` verified directly; desktop binary compiled in release mode.
 - **Fixture / mock checks**: DOM extraction/ad/Math/composer checks (`tests/unit/webExtract.test.mjs`) run against static ChatGPT/Claude/Gemini DOM fixtures in Node; E2E UI flows (`tests/e2e/*.spec.ts`) run against `src/dev-mock.ts` in headless Chromium; authenticated third-party Web sessions still require manual sign-in.
 
+---
+
+## 11. Browser/Search Tabs & Floating Picture-in-Picture (`feature/ai-browser-pip`)
+
+### 11.1 Tab Box & URL/Search Normalization
+- **Mandatory tabs preserved**: The four fixed `<Segmented>` radios (`API`, `ChatGPT`, `Claude`, `Gemini`) remain anchored and unclosable at the top of `src/lib/ai/AiPanel.svelte`, alongside `New chat` in API mode.
+- **Closable browser/search tabs (`tab-<id>`)**: Clicking `+` (`data-testid="ai-browser-add-tab"`) creates a persisted custom tab (`aiBrowserTabs` in `src/lib/prefs.svelte.ts`, up to 12 open tabs) inside the horizontally scrollable `.head-switcher` strip. Closing a custom tab calls `api.aiWebClose(id)` and restores focus to an adjacent custom tab or `API`.
+- **Input normalization & quick-launch start page (`src/lib/ai/browserTabs.ts`, `src/lib/ai/WebPane.svelte`)**:
+  - `normalizeBrowserInput` upgrades non-loopback `http://` and schemeless `domain.tld` inputs to `https://...`, keeps loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]` intact, routes free-form queries to DuckDuckGo (`https://duckduckgo.com/?q=...`), and rejects dangerous schemes (`javascript:`, `file:`, `tdfile:`, `data:`, `blob:`, `about:`, `vbscript:`).
+  - Blank browser tabs display a Study Browser start page with quick-launch cards (YouTube, DuckDuckGo, Wikipedia, MDN). Navigating updates history/URL bar/tab title via `ai_web_navigate`, `ai_web_go_back`, `ai_web_go_forward`, and `td-ai-web-nav`.
+
+### 11.2 WebKitGTK Media, Website "Add to Note" & Security Policy
+- **Dynamic tab keys & policy (`src-tauri/src/ai/web_policy.rs`)**: `WebTabKey` (`Provider(WebProvider)` | `Browser(String)` validated as `^tab-[a-z0-9_-]{1,24}$`) preserves fixed provider allow-lists while isolating browser tabs under `<app_local_data_dir>/ai-web/browser`, allowing `https://` + loopback `http://`, and blocking `file:`, `tdfile:`, `javascript:`, and remote `http://` with zero Tauri IPC exposed.
+- **YouTube & media playback (`src-tauri/src/ai/web.rs`)**: `apply_webview_settings` enables `mediasource`, `media`, `media_capabilities`, `fullscreen`, `media_playback_allows_inline`, and `media_playback_requires_user_gesture(false)` alongside WebAudio and WebGL.
+- **Generic website extraction (`src/lib/ai/web_selectors.json`, `src-tauri/src/ai/web_inline.rs`, `src-tauri/src/ai/web_inject.js`)**: Adds the `"browser"` selector adapter (`adapterKey` passed via `boot_json`) supporting `Add selection`, `Add page`, `Add image`, `Paste clipboard`, floating selection pill, and hover `Add image` (`>= 32px`) with `<article>`/`<main>`/YouTube fallback, retaining the 256-bit per-webview nonce, constant-time compare, 5 msg/sec rate limit, and 2 MB / 25 MB payload limits.
+
+### 11.3 Movable & Resizable Picture-in-Picture (PiP)
+- **IPC & events (`src-tauri/src/commands.rs`, `src/lib/api.ts`)**: `ai_web_set_pip`, `ai_web_get_pip_state`, and `td-ai-web-pip-state` coordinate single-active-PiP state across Rust and Svelte (`aiState.pipState`).
+- **Linux GTK3 live reparenting (`src-tauri/src/ai/web.rs`)**:
+  - Toggling PiP reparents the live `webkit2gtk::WebView` (holding an owned `gtk::Widget` ref) from its `gtk::Fixed` overlay slot into a floating, resizable, always-on-top `gtk::Window` (`480x290`, min `280x180`) with a slim `gtk::HeaderBar` (synced title, Always-on-Top toggle, Return-to-panel button) so YouTube playback continues uninterrupted.
+  - Closing via `x` (`delete-event`) returns `glib::Propagation::Stop` and docks the WebView back into the panel asynchronously; switching tabs or closing the AI panel preserves the floating PiP window. Non-Linux builds compile cleanly via `#[cfg(not(target_os = "linux"))]` stubs.
+- **Browser dev-mock (`src/lib/ai/PipMockWindow.svelte`, `src/dev-mock.ts`)**: Provides an interactive pointer-draggable, corner-resizable PiP window with S/M/L size presets, Always-on-Top toggle, Return-to-panel button, and YouTube preview.
+
+### 11.4 Verification Summary (`feature/ai-browser-pip`)
+- **Type check, i18n & unit tests**:
+  - `npm run check`: 0 errors, 0 warnings.
+  - `npm run i18n`: `Messages OK.` (`3114` English messages across 18 areas).
+  - `node --test tests/unit/*.mjs`: `20/20` passed (including `tests/unit/browser-tabs.test.mjs`).
+- **Rust tests, Clippy & release build**:
+  - `cd src-tauri && cargo test`: `101 passed; 0 failed; 4 ignored` (including `WebTabKey`, browser navigation/popup policy, and browser inline extraction validation tests).
+  - `cd src-tauri && cargo clippy -- -D warnings -A clippy::nonminimal_bool`: 0 warnings/errors (the single `nonminimal_bool` notice is pre-existing in untouched `src/cards.rs:166`).
+  - `npx tauri build --no-bundle`: succeeded, producing `src-tauri/target/release/thought-desk`.
+- **Playwright E2E & interactive `playwright-cli` (`?mockWeb=1`)**:
+  - `npx playwright test tests/e2e/ai-browser-pip.spec.ts tests/e2e/ai-panel.spec.ts tests/e2e/ai-live-edit.spec.ts tests/e2e/model-effort-picker.spec.ts tests/e2e/web-inline-add.spec.ts`: `8/8` passed.
+  - `playwright-cli` live verification confirmed the 4 mandatory tabs, `+` browser tab URL load (`https://en.wikipedia.org/wiki/POSIX`), `Add page` / `Add selection` / `Add image` via `AddToNotePopover` into the open note, YouTube URL (`dQw4w9WgXcQ`) open, PiP drag move (`(876, 526) -> (556, 306)`), PiP resize (`460x290 -> 580x380`), and clean **Return to panel**. Note: real GTK3/WebKitGTK live reparenting runs in desktop Linux builds; Chromium E2E exercises `src/dev-mock.ts` + `PipMockWindow.svelte`.
+
 

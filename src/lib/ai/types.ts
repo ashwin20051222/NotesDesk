@@ -1,9 +1,19 @@
-export type AiMode = 'api' | 'chatgpt' | 'claude' | 'gemini';
 export type WebProviderId = 'chatgpt' | 'claude' | 'gemini';
+export type BrowserTabId = `tab-${string}`;
+export type WebTabKey = WebProviderId | BrowserTabId;
+export type DefaultAiMode = 'api' | WebProviderId;
+export type AiMode = DefaultAiMode | BrowserTabId;
 export type ApiProviderId = 'anthropic' | 'openai' | 'gemini' | 'custom';
 export type EffortLevel = 'auto' | 'low' | 'medium' | 'high' | 'max';
 export type AiPanelSide = 'right' | 'left';
 export type InsertDestination = 'cursor' | 'end' | 'replace';
+
+export interface BrowserTabRecord {
+  id: BrowserTabId;
+  title: string;
+  url: string;
+  createdAt: number;
+}
 
 export interface ApiProviderConfig {
   enabled: boolean;
@@ -74,7 +84,7 @@ export interface WebDiagEvent {
 }
 
 export interface WebStateEvent {
-  provider: WebProviderId;
+  provider: WebTabKey;
   status: 'loading' | 'ready' | 'failed' | 'crashed';
   url: string | null;
   error: string | null;
@@ -82,8 +92,24 @@ export interface WebStateEvent {
 }
 
 export interface WebOpenedExternalEvent {
-  provider: WebProviderId;
+  provider: WebTabKey;
   host: string;
+}
+
+export interface WebNavEvent {
+  provider: WebTabKey;
+  url: string;
+  title: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+export interface WebPipState {
+  active: boolean;
+  provider: WebTabKey | null;
+  url: string | null;
+  title: string | null;
+  alwaysOnTop: boolean;
 }
 
 export interface ClipboardSnapshot {
@@ -227,7 +253,7 @@ export interface PendingInsertRequest {
   /** Display name such as "ChatGPT" when originating from Web mode, shown in the approval popover. */
   sourceLabel?: string;
   /** Provider ID and injected button ID so insert confirmation can flip the in-page button to "Added". */
-  sourceProvider?: WebProviderId;
+  sourceProvider?: WebTabKey;
   inlineButtonId?: string;
   images: InsertImageCandidate[];
 }
@@ -252,7 +278,7 @@ export interface InlineConfig {
   providers: InlineProviderToggles;
   features: InlineFeatureToggles;
   style: InlineButtonStyle;
-  adapters?: Partial<Record<WebProviderId, import('./webProviders').ProviderSelectorAdapter>> | null;
+  adapters?: Partial<Record<WebProviderId | 'browser', import('./webProviders').ProviderSelectorAdapter>> | null;
 }
 
 export const DEFAULT_INLINE_CONFIG: InlineConfig = {
@@ -295,7 +321,7 @@ export interface InlineImagePayload {
 }
 
 export interface InlineInsertEvent {
-  provider: WebProviderId;
+  provider: WebTabKey;
   kind: 'add_text' | 'add_code' | 'add_image' | 'add_selection';
   buttonId: string | null;
   markdown: string;

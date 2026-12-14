@@ -131,7 +131,33 @@
         'textarea',
       ],
     },
+    browser: {
+      container: ['main', 'article', '#content', '#primary', 'body'],
+      message: ['article', 'main', '#above-the-fold', '#description', '#watch7-content', 'body'],
+      userExclude: ['nav', 'header', 'footer', 'aside'],
+      streaming: [],
+      stopStreamingGlobal: [],
+      content: ['article', 'main', '#description-inner', '#attributed-snippet-text', '#mw-content-text', '.markdown-body', 'body'],
+      actionRow: [],
+      codeBlock: ['pre'],
+      adExclude: [
+        '[data-ad]',
+        '[data-sponsored]',
+        '[aria-label*="Sponsored" i]',
+        '[aria-label*="Advertisement" i]',
+        'aside[aria-label*="Ad" i]',
+        'ytd-ad-slot-renderer',
+        'ytd-promoted-sparkles-web-renderer',
+        '.ad-showing',
+      ],
+      composer: ['textarea', 'input[type="search"]', 'input[type="text"]', 'div[contenteditable="true"]'],
+    },
   };
+
+  function resolveAdapterKey(provider, explicitKey) {
+    if (typeof explicitKey === 'string' && explicitKey) return explicitKey;
+    return DEFAULT_ADAPTERS[provider] ? provider : 'browser';
+  }
 
   function getBaseAdapters() {
     const boot = root.__TD_BOOT__ || {};
@@ -144,9 +170,11 @@
   function getConfig() {
     const boot = root.__TD_BOOT__ || {};
     const base = getBaseAdapters();
+    const provider = typeof boot.provider === 'string' ? boot.provider : 'chatgpt';
     return {
       nonce: typeof boot.nonce === 'string' ? boot.nonce : '',
-      provider: typeof boot.provider === 'string' ? boot.provider : 'chatgpt',
+      provider: provider,
+      adapterKey: resolveAdapterKey(provider, boot.adapterKey),
       enabled: boot.enabled !== false,
       providers: Object.assign({ chatgpt: true, claude: true, gemini: true }, boot.providers || {}),
       features: Object.assign(
@@ -160,6 +188,7 @@
 
   function isEffectiveEnabled() {
     if (!cfg.enabled) return false;
+    if (cfg.adapterKey === 'browser') return true;
     if (cfg.providers && cfg.providers[cfg.provider] === false) return false;
     return true;
   }
@@ -176,8 +205,12 @@
   let replyStatusTimer = null;
   let lastStatusJson = '';
 
-  function adapterFor(providerId) {
-    return (cfg.adapters && cfg.adapters[providerId]) || DEFAULT_ADAPTERS[providerId] || DEFAULT_ADAPTERS.chatgpt;
+  function adapterFor(adapterKey) {
+    return (
+      (cfg.adapters && cfg.adapters[adapterKey]) ||
+      DEFAULT_ADAPTERS[adapterKey] ||
+      DEFAULT_ADAPTERS.browser
+    );
   }
 
   function safeMatches(el, selector) {
@@ -485,6 +518,9 @@
     if (node.nodeType !== 1) return '';
     const el = node;
     if (isChromeElement(el, ctx.adapter)) return '';
+    if (ctx.stripLayoutChrome && (el.tagName === 'NAV' || el.tagName === 'HEADER' || el.tagName === 'FOOTER' || el.tagName === 'ASIDE')) {
+      return '';
+    }
     const tag = el.tagName;
 
     if (tag === 'BR') return '\n';
@@ -609,6 +645,9 @@
       if (node.nodeType !== 1) continue;
       const el = node;
       if (isChromeElement(el, ctx.adapter)) continue;
+      if (ctx.stripLayoutChrome && (el.tagName === 'NAV' || el.tagName === 'HEADER' || el.tagName === 'FOOTER' || el.tagName === 'ASIDE')) {
+        continue;
+      }
 
       const tag = el.tagName;
       if (isMathElement(el) && isDisplayMathElement(el)) {
@@ -712,10 +751,12 @@
     return blocks;
   }
 
-  function domToMarkdown(rootEl, providerId) {
-    const ad = adapterFor(providerId || cfg.provider);
+  function domToMarkdown(rootEl, adapterKey, opts) {
+    const resolvedKey = resolveAdapterKey(cfg.provider, adapterKey || cfg.adapterKey);
+    const ad = adapterFor(resolvedKey);
     const ctx = {
       adapter: ad,
+      stripLayoutChrome: Boolean(opts && opts.stripLayoutChrome),
       images: [],
       seenImages: new Set(),
     };
@@ -940,7 +981,7 @@
       e.stopPropagation();
       void (async () => {
         const contentRoot = findContentRoot(msgEl, ad);
-        const res = domToMarkdown(contentRoot, cfg.provider);
+        const res = domToMarkdown(contentRoot, cfg.adapterKey);
         if (!res.markdown && res.images.length === 0) return;
         const images = await resolveImagePayloads(res.images);
         postToHost({
@@ -1058,61 +1099,91 @@
     }
   }
 
+  function attachImageButton(img, ad) {
+    if (!img || img.hasAttribute('data-td-img-done')) return;
+    if (!isQualifyingImage(img)) return;
+    if (isChromeElement(img, ad)) return;
+    const parent = img.parentElement;
+    if (!parent || isChromeElement(parent, ad)) return;
+
+    const btnId = nextBtnId('img');
+    parent.classList.add('td-img-wrap');
+    parent.setAttribute('data-td-img-wrap', '1');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'td-img-add-btn';
+    btn.setAttribute('data-td-ui', '1');
+    btn.setAttribute('data-td-btn-id', btnId);
+    btn.setAttribute('aria-label', 'Add image to NotesDesk note');
+    btn.setAttribute('title', 'Add image to NotesDesk note');
+    btn.appendChild(createSvgIcon('image'));
+    const lbl = document.createElement('span');
+    lbl.textContent = 'Add image';
+    btn.appendChild(lbl);
+
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void (async () => {
+        const src = (img.currentSrc || img.getAttribute('src') || '').trim();
+        const alt = (img.getAttribute('alt') || 'AI image').trim();
+        const [resolved] = await resolveImagePayloads([{ el: img, src: src, alt: alt }]);
+        postToHost({
+          type: 'add_image',
+          buttonId: btnId,
+          src: src,
+          alt: alt,
+          dataUrl: resolved ? resolved.dataUrl : null,
+          mime: resolved ? resolved.mime : null,
+          rect: getElementRect(img),
+        });
+      })();
+    });
+
+    parent.appendChild(btn);
+    img.setAttribute('data-td-img-done', btnId);
+  }
+
   function injectImageButtons(msgEl, ad) {
     if (!cfg.features.image) return;
     const contentRoot = findContentRoot(msgEl, ad);
     const imgs = Array.from(contentRoot.querySelectorAll('img'));
     for (let i = 0; i < imgs.length; i++) {
+      attachImageButton(imgs[i], ad);
+    }
+  }
+
+  function findBrowserContentRoot(ad) {
+    if (typeof document === 'undefined') return null;
+    return (
+      safeQueryFirst(document, ['article', 'main', '#mw-content-text', '.markdown-body', '#content', '#primary']) ||
+      safeQueryFirst(document, (ad && ad.content) || []) ||
+      document.body ||
+      document.documentElement
+    );
+  }
+
+  function injectBrowserImageButtons(ad) {
+    if (!cfg.features.image || typeof document === 'undefined') return;
+    const rootScope = findBrowserContentRoot(ad) || document;
+    const imgs = Array.from(rootScope.querySelectorAll('img'));
+    for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
-      if (img.hasAttribute('data-td-img-done')) continue;
-      if (!isQualifyingImage(img)) continue;
-      const parent = img.parentElement;
-      if (!parent || isChromeElement(parent, ad)) continue;
-
-      const btnId = nextBtnId('img');
-      parent.classList.add('td-img-wrap');
-      parent.setAttribute('data-td-img-wrap', '1');
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'td-img-add-btn';
-      btn.setAttribute('data-td-ui', '1');
-      btn.setAttribute('data-td-btn-id', btnId);
-      btn.setAttribute('aria-label', 'Add image to NotesDesk note');
-      btn.setAttribute('title', 'Add image to NotesDesk note');
-      btn.appendChild(createSvgIcon('image'));
-      const lbl = document.createElement('span');
-      lbl.textContent = 'Add image';
-      btn.appendChild(lbl);
-
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void (async () => {
-          const src = (img.currentSrc || img.getAttribute('src') || '').trim();
-          const alt = (img.getAttribute('alt') || 'AI image').trim();
-          const [resolved] = await resolveImagePayloads([{ el: img, src: src, alt: alt }]);
-          postToHost({
-            type: 'add_image',
-            buttonId: btnId,
-            src: src,
-            alt: alt,
-            dataUrl: resolved ? resolved.dataUrl : null,
-            mime: resolved ? resolved.mime : null,
-            rect: getElementRect(img),
-          });
-        })();
-      });
-
-      parent.appendChild(btn);
-      img.setAttribute('data-td-img-done', btnId);
+      if (img.closest && img.closest('nav, header, footer, aside')) continue;
+      attachImageButton(img, ad);
     }
   }
 
   function scanDomNow() {
     scheduleReplyStatus();
     if (!isEffectiveEnabled()) return;
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
+
+    if (cfg.adapterKey === 'browser') {
+      injectBrowserImageButtons(ad);
+      return;
+    }
 
     const messages = findAssistantMessages(ad);
     for (let i = 0; i < messages.length; i++) {
@@ -1162,6 +1233,11 @@
     while (cur && cur.nodeType === 1) {
       if (cur.tagName === 'TEXTAREA' || cur.tagName === 'INPUT' || cur.isContentEditable) return false;
       if (isAdOrSponsoredNode(cur, ad)) return false;
+      if (cfg.adapterKey === 'browser') {
+        if (cur.tagName === 'NAV' || cur.tagName === 'BUTTON' || cur.tagName === 'FOOTER') return false;
+        cur = cur.parentElement;
+        continue;
+      }
       const excl = ad.userExclude || [];
       for (let i = 0; i < excl.length; i++) {
         if (safeMatches(cur, excl[i])) return false;
@@ -1172,7 +1248,7 @@
       }
       cur = cur.parentElement;
     }
-    return false;
+    return cfg.adapterKey === 'browser';
   }
 
   function updateSelectionPill() {
@@ -1186,7 +1262,7 @@
       return;
     }
     const range = sel.getRangeAt(0);
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
     if (!isInsideAssistantMessage(range.commonAncestorContainer, ad)) {
       hideSelectionPill();
       return;
@@ -1221,7 +1297,7 @@
           for (let i = 0; i < curSel.rangeCount; i++) {
             wrap.appendChild(curSel.getRangeAt(i).cloneContents());
           }
-          const res = domToMarkdown(wrap, cfg.provider);
+          const res = domToMarkdown(wrap, cfg.adapterKey);
           if (!res.markdown && res.images.length === 0) return;
           const images = await resolveImagePayloads(res.images);
           postToHost({
@@ -1260,7 +1336,7 @@
   }
 
   function runPingHealth() {
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
     const containerEl = safeQueryFirst(document, ad.container || []);
     const messages = findAssistantMessages(ad);
     let finishedCount = 0;
@@ -1383,12 +1459,64 @@
     return refs;
   }
 
+  function isLoopbackHost(host) {
+    return /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(String(host || '').trim());
+  }
+
+  function extractYouTubeMarkdown() {
+    if (typeof location === 'undefined' || !/(?:^|\.)youtube\.com$/i.test(location.hostname || '')) {
+      return null;
+    }
+    const titleEl = safeQueryFirst(document, [
+      '#above-the-fold #title h1',
+      'ytd-watch-metadata #title h1',
+      'h1.ytd-watch-metadata',
+      'h1',
+    ]);
+    const channelEl = safeQueryFirst(document, [
+      '#above-the-fold #channel-name a',
+      'ytd-watch-metadata #channel-name a',
+      'ytd-channel-name a',
+    ]);
+    const descEl = safeQueryFirst(document, [
+      '#description-inner',
+      '#attributed-snippet-text',
+      'ytd-text-inline-expander #plain-snippet-text',
+      '#description',
+    ]);
+    const title = titleEl ? (titleEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const channel = channelEl ? (channelEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const descRes = descEl ? domToMarkdown(descEl, 'browser', { stripLayoutChrome: true }) : { markdown: '', images: [] };
+    if (!title && !descRes.markdown) return null;
+    const parts = [];
+    if (title) parts.push('# ' + title);
+    if (channel) parts.push('**Channel:** ' + channel);
+    parts.push('**URL:** ' + location.href);
+    if (descRes.markdown) parts.push(descRes.markdown);
+    return {
+      markdown: parts.join('\n\n').slice(0, MAX_TEXT_CHARS),
+      images: descRes.images,
+    };
+  }
+
   function computeReplyStatus() {
-    const ad = adapterFor(cfg.provider);
-    const res = lastFinishedAssistantMessage(ad);
-    const imageRefs = res.status === 'ok' && res.contentRoot ? collectReplyImages(res.contentRoot, ad) : [];
+    const ad = adapterFor(cfg.adapterKey);
     const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
     const hasSelection = Boolean(sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().trim());
+    if (cfg.adapterKey === 'browser') {
+      const rootEl = findBrowserContentRoot(ad);
+      const imageRefs = rootEl ? collectReplyImages(rootEl, ad) : [];
+      const hasBody = Boolean(document.body && (document.body.textContent || '').trim().length > 0);
+      return {
+        provider: cfg.provider,
+        hasFinishedReply: hasBody,
+        isStreaming: false,
+        lastReplyImageCount: imageRefs.length,
+        hasSelection: hasSelection,
+      };
+    }
+    const res = lastFinishedAssistantMessage(ad);
+    const imageRefs = res.status === 'ok' && res.contentRoot ? collectReplyImages(res.contentRoot, ad) : [];
     return {
       provider: cfg.provider,
       hasFinishedReply: res.status === 'ok',
@@ -1400,7 +1528,13 @@
 
   function emitReplyStatusNow() {
     if (typeof document === 'undefined' || root.__TD_TEST_EXPORTS__) return;
-    if (typeof location !== 'undefined' && location.protocol !== 'https:' && !root.__TD_ENABLE_STATUS__) {
+    const isHttps = typeof location !== 'undefined' && location.protocol === 'https:';
+    const isBrowserLoopback =
+      cfg.adapterKey === 'browser' &&
+      typeof location !== 'undefined' &&
+      location.protocol === 'http:' &&
+      isLoopbackHost(location.hostname);
+    if (!isHttps && !isBrowserLoopback && !root.__TD_ENABLE_STATUS__) {
       return;
     }
     const st = computeReplyStatus();
@@ -1420,7 +1554,54 @@
   }
 
   async function extractLastReplyData() {
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
+    if (cfg.adapterKey === 'browser') {
+      const yt = extractYouTubeMarkdown();
+      if (yt) {
+        const ytImages = await resolveImagePayloads(yt.images);
+        return {
+          ok: true,
+          errorCode: null,
+          markdown: yt.markdown,
+          images: ytImages,
+          diagnostics: { provider: cfg.provider, adapterKey: 'browser', mode: 'youtube' },
+        };
+      }
+      const rootEl = findBrowserContentRoot(ad);
+      if (!rootEl) {
+        return {
+          ok: false,
+          errorCode: 'empty_reply',
+          markdown: '',
+          images: [],
+          diagnostics: { provider: cfg.provider, adapterKey: 'browser' },
+        };
+      }
+      const res = domToMarkdown(rootEl, 'browser', { stripLayoutChrome: true });
+      const imageRefs = res.images.length > 0 ? res.images : collectReplyImages(rootEl, ad);
+      const images = await resolveImagePayloads(imageRefs);
+      let markdown = res.markdown;
+      if (!markdown && typeof document !== 'undefined' && document.title) {
+        markdown = '# ' + document.title.trim() + (typeof location !== 'undefined' ? '\n\n' + location.href : '');
+      }
+      if (!markdown && images.length === 0) {
+        return {
+          ok: false,
+          errorCode: 'empty_reply',
+          markdown: '',
+          images: [],
+          diagnostics: { provider: cfg.provider, adapterKey: 'browser' },
+        };
+      }
+      return {
+        ok: true,
+        errorCode: null,
+        markdown: markdown,
+        images: images,
+        diagnostics: { provider: cfg.provider, adapterKey: 'browser', imageCount: images.length },
+      };
+    }
+
     const located = lastFinishedAssistantMessage(ad);
     if (located.status === 'streaming') {
       return {
@@ -1440,7 +1621,7 @@
         diagnostics: buildDiagnosticsSummary(ad, located.messages, located.message),
       };
     }
-    const res = domToMarkdown(located.contentRoot, cfg.provider);
+    const res = domToMarkdown(located.contentRoot, cfg.adapterKey);
     const imageRefs = res.images.length > 0 ? res.images : collectReplyImages(located.contentRoot, ad);
     const images = await resolveImagePayloads(imageRefs);
     if (!res.markdown && images.length === 0) {
@@ -1462,7 +1643,7 @@
   }
 
   async function extractSelectionData() {
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
     const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
     if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.toString().trim()) {
       return {
@@ -1477,7 +1658,7 @@
     for (let i = 0; i < sel.rangeCount; i++) {
       wrap.appendChild(sel.getRangeAt(i).cloneContents());
     }
-    const res = domToMarkdown(wrap, cfg.provider);
+    const res = domToMarkdown(wrap, cfg.adapterKey);
     const images = await resolveImagePayloads(res.images);
     if (!res.markdown && images.length === 0) {
       return {
@@ -1498,7 +1679,28 @@
   }
 
   async function collectLastReplyImagesData() {
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
+    if (cfg.adapterKey === 'browser') {
+      const rootEl = findBrowserContentRoot(ad);
+      const refs = rootEl ? collectReplyImages(rootEl, ad) : [];
+      if (refs.length === 0) {
+        return {
+          ok: false,
+          errorCode: 'no_images_in_reply',
+          markdown: '',
+          images: [],
+          diagnostics: { provider: cfg.provider, adapterKey: 'browser' },
+        };
+      }
+      const images = await resolveImagePayloads(refs);
+      return {
+        ok: true,
+        errorCode: null,
+        markdown: '',
+        images: images,
+        diagnostics: { provider: cfg.provider, adapterKey: 'browser', imageCount: images.length },
+      };
+    }
     const located = lastFinishedAssistantMessage(ad);
     if (located.status === 'streaming') {
       return {
@@ -1551,7 +1753,7 @@
   }
 
   function fillComposer(text) {
-    const ad = adapterFor(cfg.provider);
+    const ad = adapterFor(cfg.adapterKey);
     const sels = ad.composer || ['textarea', 'div[contenteditable="true"]'];
     let target = null;
     let matchedSelector = null;
@@ -1610,6 +1812,10 @@
     const prevStyle = cfg.style;
     const prevAdapters = JSON.stringify(cfg.adapters);
     cfg = Object.assign({}, cfg, next, {
+      adapterKey: resolveAdapterKey(
+        typeof next.provider === 'string' ? next.provider : cfg.provider,
+        next.adapterKey || cfg.adapterKey,
+      ),
       providers: Object.assign({}, cfg.providers, next.providers || {}),
       features: Object.assign({}, cfg.features, next.features || {}),
       adapters: Object.assign({}, getBaseAdapters(), next.adapters || cfg.adapters || {}),

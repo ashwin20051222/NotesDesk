@@ -417,5 +417,33 @@
     "copiedNoteToast": "Copied note snapshot & edit instructions for AI",
     "filledChatBoxToast": "Filled chat box (review and press Send on the site)",
     "noEditFound": "No td-edit block or JSON operations found."
+  },
+  "browser": {
+    "newTab": "New browser tab",
+    "closeTab": "Close {title}",
+    "@closeTab": "close button on a custom AI panel browser tab; {title} is the tab title",
+    "maxTabsNotice": "You can open up to {max} browser tabs at once.",
+    "@maxTabsNotice": "toast shown when user reaches the maximum number of open browser tabs; {max} is the limit",
+    "back": "Back",
+    "@back": "browser navigation back button in the AI panel browser bar",
+    "forward": "Forward",
+    "@forward": "browser navigation forward button in the AI panel browser bar",
+    "addressLabel": "Website URL or search",
+    "addressPlaceholder": "Enter URL or search DuckDuckGo…",
+    "blockedScheme": "Blocked URL scheme. Only https:// and localhost http:// are allowed.",
+    "addPage": "Add page",
+    "startTitle": "Study Browser",
+    "startSubtitle": "Paste a URL or search query above, or open a study site below."
+  },
+  "pip": {
+    "popOut": "Picture-in-Picture",
+    "@popOut": "button popping the active browser or web tab out into a floating Picture-in-Picture window",
+    "returnToPanel": "Return to panel",
+    "floatingTitle": "Floating in Picture-in-Picture",
+    "windowLabel": "Picture-in-Picture window",
+    "sizePresets": "Window size presets",
+    "alwaysOnTop": "Always on top",
+    "close": "Close Picture-in-Picture",
+    "resizeHandle": "Resize Picture-in-Picture window"
   }
 }

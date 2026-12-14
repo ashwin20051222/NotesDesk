@@ -141,6 +141,47 @@
       "div[role=\"textbox\"][contenteditable=\"true\"]",
       "textarea"
     ]
+  },
+  "browser": {
+    "container": ["main", "article", "#content", "#primary", "body"],
+    "message": [
+      "article",
+      "main",
+      "#above-the-fold",
+      "#description",
+      "#watch7-content",
+      "body"
+    ],
+    "userExclude": ["nav", "header", "footer", "aside"],
+    "streaming": [],
+    "stopStreamingGlobal": [],
+    "content": [
+      "article",
+      "main",
+      "#description-inner",
+      "#attributed-snippet-text",
+      "#mw-content-text",
+      ".markdown-body",
+      "body"
+    ],
+    "actionRow": [],
+    "codeBlock": ["pre"],
+    "adExclude": [
+      "[data-ad]",
+      "[data-sponsored]",
+      "[aria-label*=\"Sponsored\" i]",
+      "[aria-label*=\"Advertisement\" i]",
+      "aside[aria-label*=\"Ad\" i]",
+      "ytd-ad-slot-renderer",
+      "ytd-promoted-sparkles-web-renderer",
+      ".ad-showing"
+    ],
+    "composer": [
+      "textarea",
+      "input[type=\"search\"]",
+      "input[type=\"text\"]",
+      "div[contenteditable=\"true\"]"
+    ]
   }
 }
 

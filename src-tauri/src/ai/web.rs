@@ -154,27 +154,72 @@ pub struct WebApplyEditEvent {
     pub raw: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebNavEvent {
+    pub provider: String,
+    pub url: String,
+    pub title: String,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPipState {
+    pub active: bool,
+    pub provider: Option<String>,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub always_on_top: bool,
+}
+
 struct ManagedWebview {
     webview_label: String,
     custom_url: Option<String>,
     bounds: WebBounds,
+    current_url: Option<String>,
+    current_title: Option<String>,
 }
 
-#[derive(Default)]
 pub struct WebManagerState {
-    views: HashMap<WebProvider, ManagedWebview>,
-    last_open: HashMap<WebProvider, (Option<String>, WebBounds)>,
-    active: Option<WebProvider>,
+    views: HashMap<WebTabKey, ManagedWebview>,
+    last_open: HashMap<WebTabKey, (Option<String>, WebBounds)>,
+    active: Option<WebTabKey>,
     visible: bool,
+    pip_tab: Option<WebTabKey>,
+    pip_always_on_top: bool,
     extra_domains: Vec<String>,
     inline_config: InlineConfig,
-    ping_waiters: HashMap<WebProvider, tokio::sync::oneshot::Sender<SelectorHealthReport>>,
+    ping_waiters: HashMap<WebTabKey, tokio::sync::oneshot::Sender<SelectorHealthReport>>,
     extract_waiters: HashMap<String, tokio::sync::oneshot::Sender<WebExtractResponse>>,
     fill_waiters: HashMap<String, tokio::sync::oneshot::Sender<WebFillComposerResponse>>,
     req_seq: u64,
     diagnostics: DiagnosticsLog,
     open_dedup: ExternalOpenDedup,
-    crash_counts: HashMap<WebProvider, u8>,
+    crash_counts: HashMap<WebTabKey, u8>,
+}
+
+impl Default for WebManagerState {
+    fn default() -> Self {
+        Self {
+            views: HashMap::new(),
+            last_open: HashMap::new(),
+            active: None,
+            visible: false,
+            pip_tab: None,
+            pip_always_on_top: true,
+            extra_domains: Vec::new(),
+            inline_config: InlineConfig::default(),
+            ping_waiters: HashMap::new(),
+            extract_waiters: HashMap::new(),
+            fill_waiters: HashMap::new(),
+            req_seq: 0,
+            diagnostics: DiagnosticsLog::default(),
+            open_dedup: ExternalOpenDedup::default(),
+            crash_counts: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -186,9 +231,54 @@ fn emit_to_main<R: Runtime, S: Serialize + Clone>(app: &AppHandle<R>, event: &st
     let _ = app.emit_to(EventTarget::webview("main"), event, payload);
 }
 
+fn build_pip_state(guard: &WebManagerState) -> WebPipState {
+    if let Some(ref tab) = guard.pip_tab {
+        let entry = guard.views.get(tab);
+        let url = entry
+            .and_then(|e| e.current_url.clone().or_else(|| e.custom_url.clone()))
+            .filter(|u| !u.is_empty() && u != "about:blank");
+        let title = entry
+            .and_then(|e| e.current_title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                url.as_deref()
+                    .and_then(|u| Url::parse(u).ok())
+                    .and_then(|p| p.host_str().map(str::to_string))
+            })
+            .or_else(|| Some(tab.id().to_string()));
+        WebPipState {
+            active: true,
+            provider: Some(tab.id().to_string()),
+            url,
+            title,
+            always_on_top: guard.pip_always_on_top,
+        }
+    } else {
+        WebPipState {
+            active: false,
+            provider: None,
+            url: None,
+            title: None,
+            always_on_top: guard.pip_always_on_top,
+        }
+    }
+}
+
+fn emit_pip_state<R: Runtime>(app: &AppHandle<R>, pip: &WebPipState) {
+    emit_to_main(app, "td-ai-web-pip-state", pip.clone());
+}
+
+fn emit_pip_state_from_shared<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Mutex<WebManagerState>>) {
+    if let Ok(guard) = shared.lock() {
+        let pip = build_pip_state(&guard);
+        drop(guard);
+        emit_pip_state(app, &pip);
+    }
+}
+
 fn emit_state<R: Runtime>(
     app: &AppHandle<R>,
-    provider: WebProvider,
+    provider: &WebTabKey,
     status: &str,
     raw_url: Option<&str>,
     error: Option<&str>,
@@ -225,7 +315,7 @@ fn extra_domains_snapshot(shared: &Arc<Mutex<WebManagerState>>) -> Vec<String> {
 fn open_external_deduped<R: Runtime>(
     app: &AppHandle<R>,
     shared: &Arc<Mutex<WebManagerState>>,
-    provider: WebProvider,
+    provider: &WebTabKey,
     host: &str,
     url: &str,
     frame_type: &str,
@@ -323,13 +413,13 @@ pub fn mark_button_added(
     if !is_valid_button_id(button_id) {
         return Err("Invalid inline button ID".into());
     }
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     let label = {
         let guard = state
             .inner
             .lock()
             .map_err(|_| "Web panel mutex poisoned".to_string())?;
-        guard.views.get(&provider).map(|e| e.webview_label.clone())
+        guard.views.get(&tab).map(|e| e.webview_label.clone())
     };
     let Some(lbl) = label else {
         return Ok(false);
@@ -350,25 +440,25 @@ pub async fn ping_selectors(
     state: &WebPanelState,
     provider_raw: &str,
 ) -> Result<SelectorHealthReport, String> {
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     let (label, rx) = {
         let mut guard = state
             .inner
             .lock()
             .map_err(|_| "Web panel mutex poisoned".to_string())?;
-        let Some(lbl) = guard.views.get(&provider).map(|e| e.webview_label.clone()) else {
+        let Some(lbl) = guard.views.get(&tab).map(|e| e.webview_label.clone()) else {
             return Err(format!(
                 "Open {} in the AI panel first to run a live selector health check.",
-                provider.id()
+                tab.id()
             ));
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        guard.ping_waiters.insert(provider, tx);
+        guard.ping_waiters.insert(tab.clone(), tx);
         (lbl, rx)
     };
     let Some(wv) = app.get_webview(&label) else {
         let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-        guard.ping_waiters.remove(&provider);
+        guard.ping_waiters.remove(&tab);
         return Err("Web view handle is no longer active".into());
     };
     platform::eval_in_world(
@@ -383,7 +473,7 @@ pub async fn ping_selectors(
 }
 
 struct ResolveInlineJob {
-    provider: WebProvider,
+    provider: WebTabKey,
     webview_label: String,
     kind: String,
     button_id: Option<String>,
@@ -396,7 +486,7 @@ struct ResolveInlineJob {
 async fn resolve_image_list(
     app: &AppHandle<tauri::Wry>,
     shared: &Arc<Mutex<WebManagerState>>,
-    provider: WebProvider,
+    provider: &WebTabKey,
     webview_label: &str,
     mut updated_md: String,
     mut images: Vec<InlineImagePayload>,
@@ -487,7 +577,7 @@ async fn resolve_inline_images_and_emit(
     let (updated_md, resolved_images, any_failed) = resolve_image_list(
         &app,
         &shared,
-        provider,
+        &provider,
         &webview_label,
         markdown,
         images,
@@ -522,18 +612,18 @@ async fn resolve_inline_images_and_emit(
     );
 }
 
-fn provider_data_dir<R: Runtime>(app: &AppHandle<R>, provider: WebProvider) -> Result<PathBuf, String> {
+fn tab_data_dir<R: Runtime>(app: &AppHandle<R>, tab: &WebTabKey) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("Failed to resolve local data dir: {e}"))?;
-    let dir = base.join("ai-web").join(provider.id());
+    let dir = base.join("ai-web").join(tab.data_dir_name());
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create web session folder: {e}"))?;
     Ok(dir)
 }
 
-fn label_for(provider: WebProvider) -> String {
-    format!("ai-web-{}", provider.id())
+fn label_for(tab: &WebTabKey) -> String {
+    format!("ai-web-{}", tab.id())
 }
 
 // ---------------------------------------------------------------------------
@@ -560,9 +650,18 @@ mod platform {
         WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
     };
 
+    struct LinuxPipWindow {
+        window: gtk::Window,
+        container: gtk::Box,
+        header: gtk::HeaderBar,
+        tab_key: WebTabKey,
+        label: String,
+    }
+
     struct LinuxHost {
         fixed: gtk::Fixed,
         slots: StdHashMap<String, gtk::Box>,
+        pip: Option<LinuxPipWindow>,
     }
 
     thread_local! {
@@ -605,6 +704,7 @@ mod platform {
                     *cell.borrow_mut() = Some(LinuxHost {
                         fixed,
                         slots: StdHashMap::new(),
+                        pip: None,
                     });
                 });
             })
@@ -635,6 +735,7 @@ mod platform {
                         *cell.borrow_mut() = Some(LinuxHost {
                             fixed,
                             slots: StdHashMap::new(),
+                            pip: None,
                         });
                     }
                     let mut borrow = cell.borrow_mut();
@@ -729,24 +830,352 @@ mod platform {
         let label = child.label().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let _ = child.run_on_main_thread(move || {
-            HOST.with(|cell| {
-                if let Some(host) = cell.borrow_mut().as_mut() {
-                    if let Some(slot) = host.slots.remove(&label) {
-                        for c in slot.children() {
-                            slot.remove(&c);
+            let pip_to_destroy: Option<gtk::Window> = HOST.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let host = borrow.as_mut()?;
+                let pip_win = if host.pip.as_ref().is_some_and(|p| p.label == label) {
+                    host.pip.take().map(|pip| {
+                        for c in pip.container.children() {
+                            pip.container.remove(&c);
                         }
-                        host.fixed.remove(&slot);
+                        pip.window
+                    })
+                } else {
+                    None
+                };
+                if let Some(slot) = host.slots.remove(&label) {
+                    for c in slot.children() {
+                        slot.remove(&c);
                     }
-                    let any_visible = host.slots.values().any(|s| s.is_visible());
-                    if !any_visible {
-                        host.fixed.hide();
-                    }
+                    host.fixed.remove(&slot);
                 }
+                let any_visible = host.slots.values().any(|s| s.is_visible());
+                if !any_visible {
+                    host.fixed.hide();
+                }
+                pip_win
             });
+            if let Some(win) = pip_to_destroy {
+                unsafe {
+                    win.destroy();
+                }
+            }
             let _ = tx.send(());
         });
         let _ = rx.await;
         child.close().map_err(|e| format!("Failed to close webview: {e}"))
+    }
+
+    pub fn dock_out_pip(
+        app: &AppHandle<Wry>,
+        shared: Arc<Mutex<WebManagerState>>,
+        child: &Webview<Wry>,
+        tab: &WebTabKey,
+        pip_title: &str,
+        always_on_top: bool,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        let label = child.label().to_string();
+        let app_c = app.clone();
+        let tab_c = tab.clone();
+        let title_c = pip_title.to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let sched = child
+            .run_on_main_thread(move || {
+                let mut show_pair: Option<(gtk::Window, gtk::Widget)> = None;
+                let res = HOST.with(|cell| -> Result<(), String> {
+                    let mut borrow = cell.borrow_mut();
+                    let host = borrow.as_mut().ok_or("LinuxHost missing")?;
+                    if let Some(ref existing) = host.pip {
+                        if existing.tab_key == tab_c {
+                            existing.window.set_keep_above(always_on_top);
+                            show_pair = Some((
+                                existing.window.clone(),
+                                existing.container.clone().upcast::<gtk::Widget>(),
+                            ));
+                            return Ok(());
+                        }
+                        return Err("Another PiP window is already open".into());
+                    }
+                    let slot = host.slots.get(&label).ok_or("Slot missing")?;
+                    let wv_widget = slot
+                        .children()
+                        .into_iter()
+                        .next()
+                        .ok_or("WebView widget missing from slot")?;
+                    slot.remove(&wv_widget);
+                    slot.hide();
+                    let any_visible = host.slots.values().any(|s| s.is_visible());
+                    if !any_visible {
+                        host.fixed.hide();
+                    }
+                    wv_widget.set_size_request(-1, -1);
+
+                    let pip_win = gtk::Window::new(gtk::WindowType::Toplevel);
+                    pip_win.set_default_size(480, 290);
+                    pip_win.set_size_request(280, 180);
+                    pip_win.set_resizable(true);
+                    pip_win.set_keep_above(always_on_top);
+                    pip_win.set_skip_taskbar_hint(false);
+                    pip_win.set_title(&title_c);
+
+                    let header = gtk::HeaderBar::new();
+                    header.set_show_close_button(true);
+                    header.set_decoration_layout(Some(":close"));
+                    header.set_title(Some(&title_c));
+
+                    let pin_btn = gtk::ToggleButton::with_label("Pin");
+                    pin_btn.set_active(always_on_top);
+                    pin_btn.set_tooltip_text(Some("Always on top"));
+                    {
+                        let win_pin = pip_win.clone();
+                        let app_pin = app_c.clone();
+                        let shared_pin = shared.clone();
+                        pin_btn.connect_toggled(move |btn| {
+                            let on_top = btn.is_active();
+                            win_pin.set_keep_above(on_top);
+                            if let Ok(mut g) = shared_pin.lock() {
+                                g.pip_always_on_top = on_top;
+                            }
+                            emit_pip_state_from_shared(&app_pin, &shared_pin);
+                        });
+                    }
+                    header.pack_start(&pin_btn);
+
+                    let ret_btn = gtk::Button::with_label("Return");
+                    ret_btn.set_tooltip_text(Some("Return to panel"));
+                    {
+                        let app_ret = app_c.clone();
+                        let tab_id = tab_c.id().to_string();
+                        ret_btn.connect_clicked(move |_| {
+                            let app_inner = app_ret.clone();
+                            let id = tab_id.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app_inner.state::<WebPanelState>();
+                                let _ = set_pip(&app_inner, &state, &id, false).await;
+                            });
+                        });
+                    }
+                    header.pack_end(&ret_btn);
+                    pip_win.set_titlebar(Some(&header));
+
+                    let pip_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    pip_box.pack_start(&wv_widget, true, true, 0);
+                    pip_win.add(&pip_box);
+
+                    {
+                        let app_del = app_c.clone();
+                        let tab_id = tab_c.id().to_string();
+                        pip_win.connect_delete_event(move |_, _| {
+                            let app_inner = app_del.clone();
+                            let id = tab_id.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app_inner.state::<WebPanelState>();
+                                let _ = set_pip(&app_inner, &state, &id, false).await;
+                            });
+                            gtk::glib::Propagation::Stop
+                        });
+                    }
+
+                    host.pip = Some(LinuxPipWindow {
+                        window: pip_win.clone(),
+                        container: pip_box,
+                        header,
+                        tab_key: tab_c,
+                        label,
+                    });
+                    show_pair = Some((pip_win, wv_widget));
+                    Ok(())
+                });
+                if let Some((pip_win, wv_widget)) = show_pair {
+                    pip_win.show_all();
+                    wv_widget.show();
+                    pip_win.present();
+                }
+                let _ = tx.send(res);
+            })
+            .map_err(|e| format!("dock_out_pip failed: {e}"));
+        async move {
+            sched?;
+            rx.await.map_err(|_| "dock_out_pip channel closed".to_string())?
+        }
+    }
+
+    pub fn dock_in_pip(
+        child: &Webview<Wry>,
+        tab: &WebTabKey,
+        should_show: bool,
+        bounds: Option<WebBounds>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        let label = child.label().to_string();
+        let tab_c = tab.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        let sched = child
+            .run_on_main_thread(move || {
+                let mut destroy_win: Option<gtk::Window> = None;
+                let res = HOST.with(|cell| -> Result<(), String> {
+                    let mut borrow = cell.borrow_mut();
+                    let Some(host) = borrow.as_mut() else {
+                        return Ok(());
+                    };
+                    let Some(pip_entry) = host.pip.take() else {
+                        return Ok(());
+                    };
+                    if pip_entry.tab_key != tab_c {
+                        host.pip = Some(pip_entry);
+                        return Ok(());
+                    }
+                    let wv_widget = pip_entry.container.children().into_iter().next();
+                    if let Some(ref w) = wv_widget {
+                        pip_entry.container.remove(w);
+                        w.set_size_request(-1, -1);
+                        if let Some(slot) = host.slots.get(&label) {
+                            slot.pack_start(w, true, true, 0);
+                            if should_show {
+                                if let Some(b) = bounds {
+                                    let (x, y, w_px, h_px) = b.sanitized();
+                                    slot.set_size_request(w_px, h_px);
+                                    host.fixed.move_(slot, x, y);
+                                    slot.size_allocate(&gtk::Allocation::new(x, y, w_px, h_px));
+                                    slot.queue_resize();
+                                }
+                                host.fixed.show();
+                                slot.show();
+                                w.show();
+                            } else {
+                                slot.hide();
+                                w.hide();
+                                let any_visible = host.slots.values().any(|s| s.is_visible());
+                                if !any_visible {
+                                    host.fixed.hide();
+                                }
+                            }
+                        }
+                    }
+                    destroy_win = Some(pip_entry.window);
+                    Ok(())
+                });
+                if let Some(win) = destroy_win {
+                    unsafe {
+                        win.destroy();
+                    }
+                }
+                let _ = tx.send(res);
+            })
+            .map_err(|e| format!("dock_in_pip failed: {e}"));
+        async move {
+            sched?;
+            rx.await.map_err(|_| "dock_in_pip channel closed".to_string())?
+        }
+    }
+
+    fn update_pip_title_on_main(title: &str) {
+        let t = title.to_string();
+        HOST.with(|cell| {
+            if let Some(host) = cell.borrow().as_ref() {
+                if let Some(ref pip) = host.pip {
+                    pip.header.set_title(Some(&t));
+                    pip.window.set_title(&t);
+                }
+            }
+        });
+    }
+
+    fn emit_nav_from_gtk(
+        app: &AppHandle<Wry>,
+        shared: &Arc<Mutex<WebManagerState>>,
+        tab: &WebTabKey,
+        wv: &webkit2gtk::WebView,
+    ) {
+        let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        let title = wv
+            .title()
+            .map(|t| t.to_string())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| {
+                Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| url.clone())
+            });
+        let can_go_back = wv.can_go_back();
+        let can_go_forward = wv.can_go_forward();
+        let mut pip_updated = false;
+        if let Ok(mut guard) = shared.lock() {
+            if let Some(entry) = guard.views.get_mut(tab) {
+                entry.current_url = Some(url.clone());
+                entry.current_title = Some(title.clone());
+            }
+            if guard.pip_tab.as_ref() == Some(tab) {
+                pip_updated = true;
+            }
+        }
+        if pip_updated {
+            update_pip_title_on_main(&title);
+            emit_pip_state_from_shared(app, shared);
+        }
+        emit_to_main(
+            app,
+            "td-ai-web-nav",
+            WebNavEvent {
+                provider: tab.id().to_string(),
+                url,
+                title,
+                can_go_back,
+                can_go_forward,
+            },
+        );
+    }
+
+    pub fn navigate(child: &Webview<Wry>, url: &str) -> Result<(), String> {
+        let target = url.to_string();
+        child
+            .with_webview(move |pv| {
+                pv.inner().load_uri(&target);
+            })
+            .map_err(|e| format!("Navigate failed: {e}"))
+    }
+
+    pub async fn go_back(child: &Webview<Wry>) -> Result<bool, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let (mut tx, rx) = (Some(tx), rx);
+        child
+            .with_webview(move |pv| {
+                let wv = pv.inner();
+                let moved = if wv.can_go_back() {
+                    wv.go_back();
+                    true
+                } else {
+                    false
+                };
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(moved);
+                }
+            })
+            .map_err(|e| format!("go_back failed: {e}"))?;
+        rx.await.map_err(|_| "go_back channel closed".to_string())
+    }
+
+    pub async fn go_forward(child: &Webview<Wry>) -> Result<bool, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let (mut tx, rx) = (Some(tx), rx);
+        child
+            .with_webview(move |pv| {
+                let wv = pv.inner();
+                let moved = if wv.can_go_forward() {
+                    wv.go_forward();
+                    true
+                } else {
+                    false
+                };
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(moved);
+                }
+            })
+            .map_err(|e| format!("go_forward failed: {e}"))?;
+        rx.await.map_err(|_| "go_forward channel closed".to_string())
     }
 
     pub async fn eval_js(child: &Webview<Wry>, script: String) -> Result<String, String> {
@@ -780,8 +1209,15 @@ mod platform {
             .map_err(|e| format!("Reload failed: {e}"))
     }
 
-    pub fn emit_existing_status(app: &AppHandle<Wry>, child: &Webview<Wry>, provider: WebProvider) {
+    pub fn emit_existing_status(
+        app: &AppHandle<Wry>,
+        shared: &Arc<Mutex<WebManagerState>>,
+        child: &Webview<Wry>,
+        provider: &WebTabKey,
+    ) {
         let app = app.clone();
+        let shared = shared.clone();
+        let provider = provider.clone();
         let _ = child.with_webview(move |pv| {
             let wv = pv.inner();
             let cur = wv.uri().map(|u| u.to_string());
@@ -790,7 +1226,8 @@ mod platform {
             } else {
                 "ready"
             };
-            emit_state(&app, provider, status, cur.as_deref(), None, false);
+            emit_state(&app, &provider, status, cur.as_deref(), None, false);
+            emit_nav_from_gtk(&app, &shared, &provider, &wv);
         });
     }
 
@@ -882,6 +1319,12 @@ mod platform {
             settings.set_allow_file_access_from_file_urls(false);
             settings.set_enable_webgl(true);
             settings.set_enable_webaudio(true);
+            settings.set_enable_mediasource(true);
+            settings.set_enable_media(true);
+            settings.set_enable_media_capabilities(true);
+            settings.set_enable_fullscreen(true);
+            settings.set_media_playback_allows_inline(true);
+            settings.set_media_playback_requires_user_gesture(false);
             settings.set_enable_page_cache(true);
             settings.set_javascript_can_open_windows_automatically(true);
             settings.set_enable_developer_extras(cfg!(debug_assertions));
@@ -898,7 +1341,7 @@ mod platform {
         is_popup: bool,
         app: AppHandle<Wry>,
         shared: Arc<Mutex<WebManagerState>>,
-        provider: WebProvider,
+        provider: WebTabKey,
         custom_host: Option<String>,
         popup_ui: Option<(gtk::Window, gtk::Entry)>,
     ) {
@@ -911,6 +1354,7 @@ mod platform {
             let shared = shared.clone();
             let custom_host = custom_host.clone();
             let track = track.clone();
+            let provider = provider.clone();
             wv.connect_decide_policy(move |view, decision, policy_type| {
                 match policy_type {
                     PolicyDecisionType::NewWindowAction => {
@@ -929,7 +1373,7 @@ mod platform {
                         let is_gesture = action.is_user_gesture();
                         let extra = extra_domains_snapshot(&shared);
                         match decide_popup_policy(
-                            provider,
+                            &provider,
                             custom_host.as_deref(),
                             &extra,
                             parsed.as_ref(),
@@ -941,7 +1385,7 @@ mod platform {
                             }
                             PopupDecision::OpenExternal { host, url } => {
                                 decision.ignore();
-                                open_external_deduped(&app, &shared, provider, &host, &url, "popup");
+                                open_external_deduped(&app, &shared, &provider, &host, &url, "popup");
                                 true
                             }
                             PopupDecision::Block { reason } => {
@@ -949,7 +1393,7 @@ mod platform {
                                 record_diag(
                                     &shared,
                                     NewDiagEvent {
-                                        provider,
+                                        provider: &provider,
                                         kind: "popup_blocked",
                                         raw_url: &uri_str,
                                         frame_type: "popup",
@@ -982,7 +1426,7 @@ mod platform {
                             record_diag(
                                 &shared,
                                 NewDiagEvent {
-                                    provider,
+                                    provider: &provider,
                                     kind: "blocked_nav",
                                     raw_url: &uri_str,
                                     frame_type: if is_popup { "popup" } else { "unknown" },
@@ -1022,7 +1466,7 @@ mod platform {
                         {
                             if is_main_definite {
                                 let d = decide_navigation_policy(
-                                    provider,
+                                    &provider,
                                     custom_host.as_deref(),
                                     &extra,
                                     &NavPolicyInput {
@@ -1039,7 +1483,7 @@ mod platform {
                                     record_diag(
                                         &shared,
                                         NewDiagEvent {
-                                            provider,
+                                            provider: &provider,
                                             kind: "blocked_nav",
                                             raw_url: &uri_str,
                                             frame_type: frame_label,
@@ -1057,12 +1501,39 @@ mod platform {
                             return true;
                         }
 
+                        if provider.is_browser() {
+                            if is_browser_allowed_url(&parsed) {
+                                let key = strip_fragment(&uri_str);
+                                let mut st = track.borrow_mut();
+                                st.chain_allowed_urls.insert(key, true);
+                                if !is_redirect || is_main_definite {
+                                    st.main_chain_allowed = true;
+                                }
+                                decision.use_();
+                                return true;
+                            }
+                            decision.ignore();
+                            record_diag(
+                                &shared,
+                                NewDiagEvent {
+                                    provider: &provider,
+                                    kind: "blocked_nav",
+                                    raw_url: &uri_str,
+                                    frame_type: frame_label,
+                                    user_initiated: is_gesture,
+                                    redirect: is_redirect,
+                                    detail: "disallowed_scheme",
+                                },
+                            );
+                            return true;
+                        }
+
                         if scheme != "https" {
                             decision.ignore();
                             record_diag(
                                 &shared,
                                 NewDiagEvent {
-                                    provider,
+                                    provider: &provider,
                                     kind: "blocked_nav",
                                     raw_url: &uri_str,
                                     frame_type: frame_label,
@@ -1076,7 +1547,8 @@ mod platform {
 
                         let key = strip_fragment(&uri_str);
                         let host = parsed.host_str().unwrap_or_default();
-                        if is_allowed_host(provider, custom_host.as_deref(), &extra, host) {
+                        let fixed_provider = provider.as_provider().expect("non-browser tab must be provider");
+                        if is_allowed_host(fixed_provider, custom_host.as_deref(), &extra, host) {
                             let mut st = track.borrow_mut();
                             st.chain_allowed_urls.insert(key, true);
                             if !is_redirect || is_main_definite {
@@ -1095,7 +1567,7 @@ mod platform {
                                     .unwrap_or(st.main_chain_allowed)
                             };
                             let d = decide_navigation_policy(
-                                provider,
+                                &provider,
                                 custom_host.as_deref(),
                                 &extra,
                                 &NavPolicyInput {
@@ -1118,7 +1590,7 @@ mod platform {
                                     record_diag(
                                         &shared,
                                         NewDiagEvent {
-                                            provider,
+                                            provider: &provider,
                                             kind: "blocked_nav",
                                             raw_url: &uri_str,
                                             frame_type: frame_label,
@@ -1138,7 +1610,7 @@ mod platform {
 
                         if is_gesture {
                             decision.ignore();
-                            open_external_deduped(&app, &shared, provider, host, &uri_str, frame_label);
+                            open_external_deduped(&app, &shared, &provider, host, &uri_str, frame_label);
                             return true;
                         }
 
@@ -1147,7 +1619,7 @@ mod platform {
                             record_diag(
                                 &shared,
                                 NewDiagEvent {
-                                    provider,
+                                    provider: &provider,
                                     kind: "blocked_nav",
                                     raw_url: &uri_str,
                                     frame_type: frame_label,
@@ -1195,17 +1667,20 @@ mod platform {
                                 st.main_chain_allowed,
                             )
                         };
+                        let is_unallowed_host = match provider.as_provider() {
+                            Some(p) => parsed.host_str().is_some_and(|h| {
+                                !is_allowed_host(p, custom_host.as_deref(), &extra, h)
+                            }),
+                            None => !is_browser_allowed_url(&parsed),
+                        };
                         let d = decide_navigation_policy(
-                            provider,
+                            &provider,
                             custom_host.as_deref(),
                             &extra,
                             &NavPolicyInput {
                                 url: &parsed,
                                 is_main_frame: true,
-                                is_redirect: chain_recorded == Some(true)
-                                    && parsed.host_str().is_some_and(|h| {
-                                        !is_allowed_host(provider, custom_host.as_deref(), &extra, h)
-                                    }),
+                                is_redirect: chain_recorded == Some(true) && is_unallowed_host,
                                 is_user_gesture: false,
                                 redirect_chain_started_allowed: chain_recorded.unwrap_or(main_chain),
                                 is_popup,
@@ -1216,7 +1691,7 @@ mod platform {
                             record_diag(
                                 &shared,
                                 NewDiagEvent {
-                                    provider,
+                                    provider: &provider,
                                     kind: "blocked_nav",
                                     raw_url: &uri_str,
                                     frame_type: if is_popup { "popup" } else { "main" },
@@ -1240,6 +1715,7 @@ mod platform {
             let shared = shared.clone();
             let custom_host = custom_host.clone();
             let track = track.clone();
+            let provider = provider.clone();
             wv.connect_create(move |opener, action| {
                 let target_str = action.request().and_then(|r| r.uri()).map(|u| u.to_string());
                 let parsed = target_str.as_deref().and_then(|s| Url::parse(s).ok());
@@ -1247,21 +1723,21 @@ mod platform {
                 let extra = extra_domains_snapshot(&shared);
 
                 match decide_popup_policy(
-                    provider,
+                    &provider,
                     custom_host.as_deref(),
                     &extra,
                     parsed.as_ref(),
                     is_gesture,
                 ) {
                     PopupDecision::OpenExternal { host, url } => {
-                        open_external_deduped(&app, &shared, provider, &host, &url, "popup");
+                        open_external_deduped(&app, &shared, &provider, &host, &url, "popup");
                         None
                     }
                     PopupDecision::Block { reason } => {
                         record_diag(
                             &shared,
                             NewDiagEvent {
-                                provider,
+                                provider: &provider,
                                 kind: "popup_blocked",
                                 raw_url: target_str.as_deref().unwrap_or("about:blank"),
                                 frame_type: "popup",
@@ -1343,7 +1819,7 @@ mod platform {
                             true,
                             app.clone(),
                             shared.clone(),
-                            provider,
+                            provider.clone(),
                             custom_host.clone(),
                             Some((popup_win.clone(), url_bar)),
                         );
@@ -1380,11 +1856,28 @@ mod platform {
             let _ = title_win;
         }
 
-        // Load lifecycle signals for WebPane states, TLS rejections, and crash recovery.
+        // Load lifecycle signals for WebPane states, TLS rejections, nav events, and crash recovery.
+        if !is_popup {
+            let app_u = app.clone();
+            let shared_u = shared.clone();
+            let provider_u = provider.clone();
+            wv.connect_uri_notify(move |view| {
+                emit_nav_from_gtk(&app_u, &shared_u, &provider_u, view);
+            });
+
+            let app_t = app.clone();
+            let shared_t = shared.clone();
+            let provider_t = provider.clone();
+            wv.connect_title_notify(move |view| {
+                emit_nav_from_gtk(&app_t, &shared_t, &provider_t, view);
+            });
+        }
+
         {
             let app = app.clone();
             let shared = shared.clone();
             let track = track.clone();
+            let provider = provider.clone();
             wv.connect_load_changed(move |view, load_event| {
                 if is_popup {
                     return;
@@ -1392,17 +1885,19 @@ mod platform {
                 let uri = view.uri().map(|u| u.to_string());
                 match load_event {
                     LoadEvent::Started | LoadEvent::Redirected => {
-                        emit_state(&app, provider, "loading", uri.as_deref(), None, false);
+                        emit_state(&app, &provider, "loading", uri.as_deref(), None, false);
                     }
                     LoadEvent::Committed => {
                         track.borrow_mut().has_committed_once = true;
-                        emit_state(&app, provider, "ready", uri.as_deref(), None, false);
+                        emit_state(&app, &provider, "ready", uri.as_deref(), None, false);
+                        emit_nav_from_gtk(&app, &shared, &provider, view);
                     }
                     LoadEvent::Finished => {
                         if let Ok(mut guard) = shared.lock() {
                             guard.crash_counts.remove(&provider);
                         }
-                        emit_state(&app, provider, "ready", uri.as_deref(), None, false);
+                        emit_state(&app, &provider, "ready", uri.as_deref(), None, false);
+                        emit_nav_from_gtk(&app, &shared, &provider, view);
                     }
                     _ => {}
                 }
@@ -1413,6 +1908,7 @@ mod platform {
             let app = app.clone();
             let shared = shared.clone();
             let track = track.clone();
+            let provider = provider.clone();
             wv.connect_load_failed(move |view, _ev, failing_uri, err| {
                 if err.matches(NetworkError::Cancelled)
                     || err.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
@@ -1426,7 +1922,7 @@ mod platform {
                 record_diag(
                     &shared,
                     NewDiagEvent {
-                        provider,
+                        provider: &provider,
                         kind: "load_failed",
                         raw_url: failing_uri,
                         frame_type: if is_popup {
@@ -1444,7 +1940,7 @@ mod platform {
                 if !is_popup && is_main {
                     emit_state(
                         &app,
-                        provider,
+                        &provider,
                         "failed",
                         Some(failing_uri),
                         Some(&msg),
@@ -1460,6 +1956,7 @@ mod platform {
             let app = app.clone();
             let shared = shared.clone();
             let track = track.clone();
+            let provider = provider.clone();
             wv.connect_load_failed_with_tls_errors(move |view, failing_uri, _cert, errors| {
                 let msg = format!("TLS certificate validation failed ({errors:?})");
                 let is_main = is_popup
@@ -1468,7 +1965,7 @@ mod platform {
                 record_diag(
                     &shared,
                     NewDiagEvent {
-                        provider,
+                        provider: &provider,
                         kind: "tls_error",
                         raw_url: failing_uri,
                         frame_type: if is_popup {
@@ -1486,7 +1983,7 @@ mod platform {
                 if !is_popup && is_main {
                     emit_state(
                         &app,
-                        provider,
+                        &provider,
                         "failed",
                         Some(failing_uri),
                         Some(&msg),
@@ -1500,6 +1997,7 @@ mod platform {
         if !is_popup {
             let app = app.clone();
             let shared = shared.clone();
+            let provider = provider.clone();
             wv.connect_web_process_terminated(move |view, reason| {
                 if matches!(reason, WebProcessTerminationReason::TerminatedByApi) {
                     return;
@@ -1509,7 +2007,7 @@ mod platform {
                 record_diag(
                     &shared,
                     NewDiagEvent {
-                        provider,
+                        provider: &provider,
                         kind: "process_crashed",
                         raw_url: uri.as_deref().unwrap_or(provider.default_url()),
                         frame_type: "main",
@@ -1521,7 +2019,7 @@ mod platform {
                 let count = shared
                     .lock()
                     .map(|mut g| {
-                        let c = g.crash_counts.entry(provider).or_insert(0);
+                        let c = g.crash_counts.entry(provider.clone()).or_insert(0);
                         *c = c.saturating_add(1);
                         *c
                     })
@@ -1529,21 +2027,22 @@ mod platform {
                 if count <= 1 {
                     emit_state(
                         &app,
-                        provider,
+                        &provider,
                         "loading",
                         uri.as_deref(),
                         Some("Web process restarted after crash"),
                         true,
                     );
                     let app_spawn = app.clone();
+                    let tab_spawn = provider.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app_spawn.state::<WebPanelState>();
-                        let _ = Box::pin(recreate_provider(&app_spawn, &state, provider)).await;
+                        let _ = Box::pin(recreate_provider(&app_spawn, &state, tab_spawn)).await;
                     });
                 } else {
                     emit_state(
                         &app,
-                        provider,
+                        &provider,
                         "failed",
                         uri.as_deref(),
                         Some("Web process terminated repeatedly"),
@@ -1639,7 +2138,7 @@ mod platform {
         app: &AppHandle<Wry>,
         shared: Arc<Mutex<WebManagerState>>,
         child: &Webview<Wry>,
-        provider: WebProvider,
+        provider: WebTabKey,
         data_dir: PathBuf,
         initial_url: Url,
         custom_host: Option<String>,
@@ -1681,10 +2180,10 @@ mod platform {
                         .map(|g| g.inline_config.clone())
                         .unwrap_or_default();
                     let allow_patterns =
-                        provider_inline_allow_patterns(provider, custom_host.as_deref());
+                        inline_allow_patterns(&provider, custom_host.as_deref());
                     let allow_refs: Vec<&str> = allow_patterns.iter().map(String::as_str).collect();
                     let boot_json = inline_cfg
-                        .boot_json(&nonce, provider)
+                        .boot_json(&nonce, &provider)
                         .unwrap_or_else(|_| "{}".to_string());
                     let boot_source =
                         format!("globalThis.__TD_BOOT__ = {boot_json};\n{INLINE_SCRIPT_SOURCE}");
@@ -1697,6 +2196,7 @@ mod platform {
                     let wv_weak = wv.downgrade();
                     let app_msg = app.clone();
                     let shared_msg = shared.clone();
+                    let provider_msg = provider.clone();
                     let custom_host_msg = custom_host.clone();
                     let lbl_msg = webview_label.clone();
                     let rate_limiter = Rc::new(RefCell::new(InlineRateLimiter::default()));
@@ -1713,7 +2213,7 @@ mod platform {
                         let mut rl = rate_limiter.borrow_mut();
                         let parsed = validate_and_parse_inline_message(
                             &raw_json,
-                            provider,
+                            &provider_msg,
                             custom_host_msg.as_deref(),
                             &cur_url,
                             &nonce,
@@ -1727,7 +2227,7 @@ mod platform {
                                 record_diag(
                                     &shared_msg,
                                     NewDiagEvent {
-                                        provider,
+                                        provider: &provider_msg,
                                         kind: "inline_rejected",
                                         raw_url: &cur_url,
                                         frame_type: "inline",
@@ -1742,7 +2242,7 @@ mod platform {
                                     record_diag(
                                         &shared_msg,
                                         NewDiagEvent {
-                                            provider,
+                                            provider: &provider_msg,
                                             kind: "inline_selector_miss",
                                             raw_url: &cur_url,
                                             frame_type: "inline",
@@ -1758,7 +2258,7 @@ mod platform {
                                     );
                                 }
                                 if let Ok(mut guard) = shared_msg.lock() {
-                                    if let Some(waiter) = guard.ping_waiters.remove(&provider) {
+                                    if let Some(waiter) = guard.ping_waiters.remove(&provider_msg) {
                                         let _ = waiter.send(health.clone());
                                     }
                                 }
@@ -1775,11 +2275,12 @@ mod platform {
                                 let app_spawn = app_msg.clone();
                                 let shared_spawn = shared_msg.clone();
                                 let lbl_spawn = lbl_msg.clone();
+                                let provider_spawn = provider_msg.clone();
                                 tauri::async_runtime::spawn(resolve_inline_images_and_emit(
                                     app_spawn,
                                     shared_spawn,
                                     ResolveInlineJob {
-                                        provider,
+                                        provider: provider_spawn,
                                         webview_label: lbl_spawn,
                                         kind,
                                         button_id,
@@ -1805,13 +2306,14 @@ mod platform {
                                 let app_spawn = app_msg.clone();
                                 let shared_spawn = shared_msg.clone();
                                 let lbl_spawn = lbl_msg.clone();
+                                let provider_spawn = provider_msg.clone();
                                 tauri::async_runtime::spawn(async move {
                                     let is_images_only = kind == "reply_images_result";
                                     let (final_md, final_imgs, _) = if ok && !images.is_empty() {
                                         resolve_image_list(
                                             &app_spawn,
                                             &shared_spawn,
-                                            provider,
+                                            &provider_spawn,
                                             &lbl_spawn,
                                             markdown,
                                             images,
@@ -1834,7 +2336,7 @@ mod platform {
                                         })
                                     };
                                     let resp = WebExtractResponse {
-                                        provider: provider.id().to_string(),
+                                        provider: provider_spawn.id().to_string(),
                                         ok: final_ok,
                                         error_code: final_err,
                                         markdown: final_md,
@@ -1855,7 +2357,7 @@ mod platform {
                                 selector,
                             }) => {
                                 let resp = WebFillComposerResponse {
-                                    provider: provider.id().to_string(),
+                                    provider: provider_msg.id().to_string(),
                                     ok,
                                     error_code,
                                     selector,
@@ -1871,7 +2373,7 @@ mod platform {
                                     &app_msg,
                                     "td-ai-web-apply-edit",
                                     WebApplyEditEvent {
-                                        provider: provider.id().to_string(),
+                                        provider: provider_msg.id().to_string(),
                                         button_id,
                                         raw,
                                     },
@@ -1900,8 +2402,16 @@ mod platform {
                     ucm.add_style_sheet(&style);
                 }
 
-                wire_webview_signals(&wv, false, app.clone(), shared, provider, custom_host, None);
-                emit_state(&app, provider, "loading", Some(&initial), None, false);
+                wire_webview_signals(
+                    &wv,
+                    false,
+                    app.clone(),
+                    shared,
+                    provider.clone(),
+                    custom_host,
+                    None,
+                );
+                emit_state(&app, &provider, "loading", Some(&initial), None, false);
                 wv.load_uri(&initial);
             })
             .map_err(|e| format!("Failed to configure webview: {e}"))
@@ -2064,7 +2574,12 @@ mod platform {
             .map_err(|e| format!("Reload failed: {e}"))
     }
 
-    pub fn emit_existing_status(app: &AppHandle<Wry>, child: &Webview<Wry>, provider: WebProvider) {
+    pub fn emit_existing_status(
+        app: &AppHandle<Wry>,
+        _shared: &Arc<Mutex<WebManagerState>>,
+        child: &Webview<Wry>,
+        provider: &WebTabKey,
+    ) {
         let cur = child.url().ok().map(|u| u.to_string());
         emit_state(app, provider, "ready", cur.as_deref(), None, false);
     }
@@ -2091,7 +2606,7 @@ mod platform {
         app: &AppHandle<Wry>,
         _shared: Arc<Mutex<WebManagerState>>,
         child: &Webview<Wry>,
-        provider: WebProvider,
+        provider: WebTabKey,
         _data_dir: PathBuf,
         initial_url: Url,
         _custom_host: Option<String>,
@@ -2099,13 +2614,50 @@ mod platform {
         let cur = child.url().ok().map(|u| u.to_string());
         emit_state(
             app,
-            provider,
+            &provider,
             "ready",
             cur.as_deref().or(Some(initial_url.as_str())),
             None,
             false,
         );
         Ok(())
+    }
+
+    pub fn navigate(child: &Webview<Wry>, url: &str) -> Result<(), String> {
+        let parsed = Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
+        child
+            .navigate(parsed)
+            .map_err(|e| format!("Navigate failed: {e}"))
+    }
+
+    pub async fn go_back(child: &Webview<Wry>) -> Result<bool, String> {
+        let _ = child.eval("window.history.back()");
+        Ok(true)
+    }
+
+    pub async fn go_forward(child: &Webview<Wry>) -> Result<bool, String> {
+        let _ = child.eval("window.history.forward()");
+        Ok(true)
+    }
+
+    pub fn dock_out_pip(
+        _app: &AppHandle<Wry>,
+        _shared: Arc<Mutex<WebManagerState>>,
+        _child: &Webview<Wry>,
+        _tab: &WebTabKey,
+        _pip_title: &str,
+        _always_on_top: bool,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        async { Err("Picture-in-Picture requires Linux WebKitGTK in this build".into()) }
+    }
+
+    pub fn dock_in_pip(
+        _child: &Webview<Wry>,
+        _tab: &WebTabKey,
+        _should_show: bool,
+        _bounds: Option<WebBounds>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        async { Ok(()) }
     }
 
     pub async fn read_clipboard(_app: &AppHandle<Wry>, _want_image: bool) -> Result<ClipboardSnapshot, String> {
@@ -2137,16 +2689,20 @@ pub async fn open_or_focus(
     visible: bool,
     extra_domains: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     let normalized_custom_url = custom_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let url = validate_provider_url(provider, normalized_custom_url.as_deref())?;
-    let custom_host = normalized_custom_url
-        .as_ref()
-        .and_then(|_| url.host_str().map(str::to_string));
+    let url = validate_tab_url(&tab, normalized_custom_url.as_deref())?;
+    let custom_host = if tab.is_browser() {
+        None
+    } else {
+        normalized_custom_url
+            .as_ref()
+            .and_then(|_| url.host_str().map(str::to_string))
+    };
 
     if let Some(domains) = extra_domains {
         let _ = set_extra_domains(state, domains);
@@ -2163,16 +2719,17 @@ pub async fn open_or_focus(
         let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
         guard
             .last_open
-            .insert(provider, (normalized_custom_url.clone(), bounds));
-        prev_to_hide = guard.active.and_then(|prev| {
-            if prev != provider {
-                guard.views.get(&prev).map(|e| e.webview_label.clone())
+            .insert(tab.clone(), (normalized_custom_url.clone(), bounds));
+        let pip_ref = guard.pip_tab.as_ref();
+        prev_to_hide = guard.active.as_ref().and_then(|prev| {
+            if prev != &tab && pip_ref != Some(prev) {
+                guard.views.get(prev).map(|e| e.webview_label.clone())
             } else {
                 None
             }
         });
-        if let Some(entry) = guard.views.get(&provider) {
-            url_changed = entry.custom_url != normalized_custom_url;
+        if let Some(entry) = guard.views.get(&tab) {
+            url_changed = !tab.is_browser() && entry.custom_url != normalized_custom_url;
             existing_label = Some(entry.webview_label.clone());
         } else {
             existing_label = None;
@@ -2186,32 +2743,35 @@ pub async fn open_or_focus(
     }
 
     if url_changed {
-        close_provider_or_all(app, state, Some(provider.id())).await?;
+        close_provider_or_all(app, state, Some(tab.id())).await?;
         existing_label = None;
     }
 
     if let Some(lbl) = existing_label {
         if let Some(wv) = app.get_webview(&lbl) {
-            {
+            let is_this_pip = {
                 let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-                if let Some(entry) = guard.views.get_mut(&provider) {
+                if let Some(entry) = guard.views.get_mut(&tab) {
                     entry.bounds = bounds;
                 }
-                guard.active = Some(provider);
+                guard.active = Some(tab.clone());
                 guard.visible = visible;
+                guard.pip_tab.as_ref() == Some(&tab)
+            };
+            if !is_this_pip {
+                platform::set_bounds(&wv, bounds)?;
+                platform::set_visible(&wv, visible, Some(bounds))?;
             }
-            platform::set_bounds(&wv, bounds)?;
-            platform::set_visible(&wv, visible, Some(bounds))?;
-            platform::emit_existing_status(app, &wv, provider);
+            platform::emit_existing_status(app, &state.inner, &wv, &tab);
             return Ok(());
         } else {
             let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-            guard.views.remove(&provider);
+            guard.views.remove(&tab);
         }
     }
 
-    let label = label_for(provider);
-    let data_dir = provider_data_dir(app, provider)?;
+    let label = label_for(&tab);
+    let data_dir = tab_data_dir(app, &tab)?;
 
     let (x, y, w, h) = bounds.sanitized();
 
@@ -2226,16 +2786,18 @@ pub async fn open_or_focus(
     let builder = {
         let nav_app = app.clone();
         let nav_shared = state.inner.clone();
+        let nav_tab = tab.clone();
         let nav_custom_host = custom_host.clone();
         let pop_app = app.clone();
         let pop_shared = state.inner.clone();
+        let pop_tab = tab.clone();
         let pop_custom_host = custom_host.clone();
         tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(url.clone()))
             .data_directory(data_dir.clone())
             .on_navigation(move |nav_url| {
                 let extra = extra_domains_snapshot(&nav_shared);
                 match decide_navigation_policy(
-                    provider,
+                    &nav_tab,
                     nav_custom_host.as_deref(),
                     &extra,
                     &NavPolicyInput {
@@ -2249,14 +2811,14 @@ pub async fn open_or_focus(
                 ) {
                     NavDecision::Allow => true,
                     NavDecision::OpenExternal { host, url } => {
-                        open_external_deduped(&nav_app, &nav_shared, provider, &host, &url, "main");
+                        open_external_deduped(&nav_app, &nav_shared, &nav_tab, &host, &url, "main");
                         false
                     }
                     NavDecision::Block { reason } => {
                         record_diag(
                             &nav_shared,
                             NewDiagEvent {
-                                provider,
+                                provider: &nav_tab,
                                 kind: "blocked_nav",
                                 raw_url: nav_url.as_str(),
                                 frame_type: "main",
@@ -2272,7 +2834,7 @@ pub async fn open_or_focus(
             .on_new_window(move |pop_url, _features| {
                 let extra = extra_domains_snapshot(&pop_shared);
                 match decide_popup_policy(
-                    provider,
+                    &pop_tab,
                     pop_custom_host.as_deref(),
                     &extra,
                     Some(&pop_url),
@@ -2280,14 +2842,14 @@ pub async fn open_or_focus(
                 ) {
                     PopupDecision::AllowRelated => tauri::webview::NewWindowResponse::Allow,
                     PopupDecision::OpenExternal { host, url } => {
-                        open_external_deduped(&pop_app, &pop_shared, provider, &host, &url, "popup");
+                        open_external_deduped(&pop_app, &pop_shared, &pop_tab, &host, &url, "popup");
                         tauri::webview::NewWindowResponse::Deny
                     }
                     PopupDecision::Block { reason } => {
                         record_diag(
                             &pop_shared,
                             NewDiagEvent {
-                                provider,
+                                provider: &pop_tab,
                                 kind: "popup_blocked",
                                 raw_url: pop_url.as_str(),
                                 frame_type: "popup",
@@ -2315,14 +2877,16 @@ pub async fn open_or_focus(
     {
         let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
         guard.views.insert(
-            provider,
+            tab.clone(),
             ManagedWebview {
                 webview_label: label,
                 custom_url: normalized_custom_url,
                 bounds,
+                current_url: Some(url.as_str().to_string()),
+                current_title: None,
             },
         );
-        guard.active = Some(provider);
+        guard.active = Some(tab.clone());
         guard.visible = visible;
     }
 
@@ -2330,7 +2894,7 @@ pub async fn open_or_focus(
         app,
         state.inner.clone(),
         &child,
-        provider,
+        tab,
         data_dir,
         url,
         custom_host,
@@ -2341,7 +2905,7 @@ pub async fn open_or_focus(
 pub async fn recreate_provider(
     app: &AppHandle<tauri::Wry>,
     state: &WebPanelState,
-    provider: WebProvider,
+    provider: WebTabKey,
 ) -> Result<(), String> {
     let (custom_url, bounds, visible) = {
         let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
@@ -2350,7 +2914,7 @@ pub async fn recreate_provider(
             .get(&provider)
             .cloned()
             .unwrap_or((None, WebBounds { x: 0.0, y: 0.0, width: 400.0, height: 600.0 }));
-        let vis = guard.active == Some(provider) && guard.visible;
+        let vis = guard.active.as_ref() == Some(&provider) && guard.visible;
         (cu, b, vis)
     };
     close_provider_or_all(app, state, Some(provider.id())).await?;
@@ -2366,15 +2930,15 @@ pub async fn retry_provider(
     visible: bool,
     extra_domains: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     if let Ok(mut guard) = state.inner.lock() {
-        guard.crash_counts.remove(&provider);
+        guard.crash_counts.remove(&tab);
     }
-    close_provider_or_all(app, state, Some(provider.id())).await?;
+    close_provider_or_all(app, state, Some(tab.id())).await?;
     open_or_focus(
         app,
         state,
-        provider.id(),
+        tab.id(),
         custom_url,
         bounds,
         visible,
@@ -2385,9 +2949,10 @@ pub async fn retry_provider(
 
 pub fn set_bounds(app: &AppHandle<tauri::Wry>, state: &WebPanelState, bounds: WebBounds) -> Result<(), String> {
     let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-    let Some(active) = guard.active else {
+    let Some(active) = guard.active.clone() else {
         return Ok(());
     };
+    let is_pip = guard.pip_tab.as_ref() == Some(&active);
     let label = match guard.views.get_mut(&active) {
         Some(entry) => {
             entry.bounds = bounds;
@@ -2396,6 +2961,9 @@ pub fn set_bounds(app: &AppHandle<tauri::Wry>, state: &WebPanelState, bounds: We
         None => return Ok(()),
     };
     drop(guard);
+    if is_pip {
+        return Ok(());
+    }
     if let Some(wv) = app.get_webview(&label) {
         platform::set_bounds(&wv, bounds)?;
     }
@@ -2405,9 +2973,13 @@ pub fn set_bounds(app: &AppHandle<tauri::Wry>, state: &WebPanelState, bounds: We
 pub fn set_visible(app: &AppHandle<tauri::Wry>, state: &WebPanelState, visible: bool) -> Result<(), String> {
     let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
     guard.visible = visible;
+    if guard.active.is_some() && guard.active == guard.pip_tab {
+        return Ok(());
+    }
     let active_info = guard
         .active
-        .and_then(|p| guard.views.get(&p).map(|e| (e.webview_label.clone(), e.bounds)));
+        .as_ref()
+        .and_then(|p| guard.views.get(p).map(|e| (e.webview_label.clone(), e.bounds)));
     drop(guard);
     if let Some((label, bounds)) = active_info {
         if let Some(wv) = app.get_webview(&label) {
@@ -2423,9 +2995,18 @@ pub async fn close_provider_or_all(
     provider_raw: Option<&str>,
 ) -> Result<(), String> {
     let target = match provider_raw {
-        Some(raw) => Some(WebProvider::parse(raw)?),
+        Some(raw) => Some(WebTabKey::parse(raw)?),
         None => None,
     };
+    if let Some(ref p) = target {
+        let is_pip = {
+            let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+            guard.pip_tab.as_ref() == Some(p)
+        };
+        if is_pip {
+            let _ = Box::pin(set_pip(app, state, p.id(), false)).await?;
+        }
+    }
     let mut labels = Vec::new();
     {
         let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
@@ -2434,14 +3015,23 @@ pub async fn close_provider_or_all(
                 if let Some(entry) = guard.views.remove(&p) {
                     labels.push(entry.webview_label);
                 }
-                if guard.active == Some(p) {
+                if guard.active.as_ref() == Some(&p) {
                     guard.active = None;
                     guard.visible = false;
                 }
             }
             None => {
-                for (_, entry) in guard.views.drain() {
-                    labels.push(entry.webview_label);
+                let pip_tab = guard.pip_tab.clone();
+                let keys_to_remove: Vec<WebTabKey> = guard
+                    .views
+                    .keys()
+                    .filter(|k| pip_tab.as_ref() != Some(*k))
+                    .cloned()
+                    .collect();
+                for k in keys_to_remove {
+                    if let Some(entry) = guard.views.remove(&k) {
+                        labels.push(entry.webview_label);
+                    }
                 }
                 guard.active = None;
                 guard.visible = false;
@@ -2461,9 +3051,32 @@ pub async fn clear_data(
     state: &WebPanelState,
     provider_raw: Option<&str>,
 ) -> Result<(), String> {
-    let targets: Vec<WebProvider> = match provider_raw {
-        Some(raw) => vec![WebProvider::parse(raw)?],
-        None => vec![WebProvider::Chatgpt, WebProvider::Claude, WebProvider::Gemini],
+    if provider_raw.is_none() {
+        let pip_id = {
+            let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+            guard.pip_tab.as_ref().map(|t| t.id().to_string())
+        };
+        if let Some(id) = pip_id {
+            let _ = Box::pin(set_pip(app, state, &id, false)).await?;
+        }
+    }
+
+    let targets: Vec<WebTabKey> = match provider_raw {
+        Some(raw) => vec![WebTabKey::parse(raw)?],
+        None => {
+            let mut list = vec![
+                WebTabKey::Provider(WebProvider::Chatgpt),
+                WebTabKey::Provider(WebProvider::Claude),
+                WebTabKey::Provider(WebProvider::Gemini),
+            ];
+            let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+            for k in guard.views.keys() {
+                if !list.contains(k) {
+                    list.push(k.clone());
+                }
+            }
+            list
+        }
     };
 
     // Flush WebsiteDataManager + cookies on any live webviews before closing them.
@@ -2485,15 +3098,32 @@ pub async fn clear_data(
 
     close_provider_or_all(app, state, provider_raw).await?;
 
-    for p in targets {
+    let mut dir_names: Vec<String> = Vec::new();
+    for p in &targets {
+        if p.is_browser() && provider_raw.is_some() {
+            let other_browser_open = {
+                let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+                guard.views.keys().any(|k| k.is_browser())
+            };
+            if other_browser_open {
+                continue;
+            }
+        }
+        let name = p.data_dir_name().to_string();
+        if !dir_names.contains(&name) {
+            dir_names.push(name);
+        }
+    }
+
+    for name in dir_names {
         let dir = app
             .path()
             .app_local_data_dir()
             .map_err(|e| format!("Failed to resolve local data dir: {e}"))?
             .join("ai-web")
-            .join(p.id());
+            .join(&name);
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).map_err(|e| format!("Failed to clear {}: {e}", p.id()))?;
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("Failed to clear {name}: {e}"))?;
         }
     }
     emit_to_main(
@@ -2506,16 +3136,173 @@ pub async fn clear_data(
     Ok(())
 }
 
+pub fn navigate(
+    app: &AppHandle<tauri::Wry>,
+    state: &WebPanelState,
+    provider_raw: &str,
+    url_raw: &str,
+) -> Result<(), String> {
+    let tab = WebTabKey::parse(provider_raw)?;
+    let url = validate_tab_url(&tab, Some(url_raw))?;
+    let label = {
+        let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        let Some(entry) = guard.views.get_mut(&tab) else {
+            return Err(format!("Web view {} is not open", tab.id()));
+        };
+        entry.custom_url = Some(url.as_str().to_string());
+        entry.current_url = Some(url.as_str().to_string());
+        entry.webview_label.clone()
+    };
+    let wv = app
+        .get_webview(&label)
+        .ok_or_else(|| "Web view handle missing".to_string())?;
+    platform::navigate(&wv, url.as_str())
+}
+
+pub async fn go_back(
+    app: &AppHandle<tauri::Wry>,
+    state: &WebPanelState,
+    provider_raw: &str,
+) -> Result<bool, String> {
+    let tab = WebTabKey::parse(provider_raw)?;
+    let label = {
+        let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        guard
+            .views
+            .get(&tab)
+            .map(|e| e.webview_label.clone())
+            .ok_or_else(|| format!("Web view {} is not open", tab.id()))?
+    };
+    let wv = app
+        .get_webview(&label)
+        .ok_or_else(|| "Web view handle missing".to_string())?;
+    platform::go_back(&wv).await
+}
+
+pub async fn go_forward(
+    app: &AppHandle<tauri::Wry>,
+    state: &WebPanelState,
+    provider_raw: &str,
+) -> Result<bool, String> {
+    let tab = WebTabKey::parse(provider_raw)?;
+    let label = {
+        let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        guard
+            .views
+            .get(&tab)
+            .map(|e| e.webview_label.clone())
+            .ok_or_else(|| format!("Web view {} is not open", tab.id()))?
+    };
+    let wv = app
+        .get_webview(&label)
+        .ok_or_else(|| "Web view handle missing".to_string())?;
+    platform::go_forward(&wv).await
+}
+
+pub fn get_pip_state(state: &WebPanelState) -> Result<WebPipState, String> {
+    let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+    Ok(build_pip_state(&guard))
+}
+
+pub async fn set_pip(
+    app: &AppHandle<tauri::Wry>,
+    state: &WebPanelState,
+    provider_raw: &str,
+    enabled: bool,
+) -> Result<WebPipState, String> {
+    let tab = WebTabKey::parse(provider_raw)?;
+    if !enabled {
+        let (label, should_show, bounds) = {
+            let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+            if guard.pip_tab.as_ref() != Some(&tab) {
+                return Ok(build_pip_state(&guard));
+            }
+            let lbl = guard.views.get(&tab).map(|e| e.webview_label.clone());
+            let show = guard.active.as_ref() == Some(&tab) && guard.visible;
+            let b = guard.views.get(&tab).map(|e| e.bounds);
+            (lbl, show, b)
+        };
+        if let Some(lbl) = label {
+            let fut = app
+                .get_webview(&lbl)
+                .map(|wv| platform::dock_in_pip(&wv, &tab, should_show, bounds));
+            if let Some(f) = fut {
+                f.await?;
+            }
+        }
+        let pip_state = {
+            let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+            if guard.pip_tab.as_ref() == Some(&tab) {
+                guard.pip_tab = None;
+            }
+            build_pip_state(&guard)
+        };
+        emit_pip_state(app, &pip_state);
+        return Ok(pip_state);
+    }
+
+    let prev_pip = {
+        let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        if guard.pip_tab.as_ref() == Some(&tab) {
+            None
+        } else {
+            guard.pip_tab.clone()
+        }
+    };
+    if let Some(prev) = prev_pip {
+        let _ = Box::pin(set_pip(app, state, prev.id(), false)).await?;
+    }
+
+    let (label, pip_title, always_on_top) = {
+        let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        let Some(entry) = guard.views.get(&tab) else {
+            return Err(format!("Open {} before entering Picture-in-Picture", tab.id()));
+        };
+        let label = entry.webview_label.clone();
+        let title = entry
+            .current_title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                entry
+                    .current_url
+                    .as_deref()
+                    .or(entry.custom_url.as_deref())
+                    .and_then(|u| Url::parse(u).ok())
+                    .and_then(|p| p.host_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| tab.id().to_string());
+        guard.pip_always_on_top = true;
+        (label, title, guard.pip_always_on_top)
+    };
+
+    let fut = {
+        let wv = app
+            .get_webview(&label)
+            .ok_or_else(|| "Web view handle missing".to_string())?;
+        platform::dock_out_pip(app, state.inner.clone(), &wv, &tab, &pip_title, always_on_top)
+    };
+    fut.await?;
+
+    let pip_state = {
+        let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        guard.pip_tab = Some(tab);
+        build_pip_state(&guard)
+    };
+    emit_pip_state(app, &pip_state);
+    Ok(pip_state)
+}
+
 async fn run_isolated_extract(
     app: &AppHandle<tauri::Wry>,
     state: &WebPanelState,
     provider_raw: &str,
     js_fn: &str,
 ) -> Result<WebExtractResponse, String> {
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     if !platform::supports_isolated_world() {
         return Ok(WebExtractResponse {
-            provider: provider.id().to_string(),
+            provider: tab.id().to_string(),
             ok: false,
             error_code: Some("isolated_world_unsupported".into()),
             markdown: String::new(),
@@ -2528,9 +3315,9 @@ async fn run_isolated_extract(
             .inner
             .lock()
             .map_err(|_| "Web panel mutex poisoned".to_string())?;
-        let Some(entry) = guard.views.get(&provider) else {
+        let Some(entry) = guard.views.get(&tab) else {
             return Ok(WebExtractResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("webview_not_open".into()),
                 markdown: String::new(),
@@ -2539,13 +3326,17 @@ async fn run_isolated_extract(
             });
         };
         let label = entry.webview_label.clone();
-        let custom_host = entry
-            .custom_url
-            .as_deref()
-            .and_then(|u| Url::parse(u).ok())
-            .and_then(|p| p.host_str().map(|h| h.to_string()));
+        let custom_host = if tab.is_browser() {
+            None
+        } else {
+            entry
+                .custom_url
+                .as_deref()
+                .and_then(|u| Url::parse(u).ok())
+                .and_then(|p| p.host_str().map(|h| h.to_string()))
+        };
         guard.req_seq = guard.req_seq.wrapping_add(1);
-        let req_id = format!("req_{}_{}", provider.id(), guard.req_seq);
+        let req_id = format!("req_{}_{}", tab.id(), guard.req_seq);
         let (tx, rx) = tokio::sync::oneshot::channel();
         guard.extract_waiters.insert(req_id.clone(), tx);
         (label, custom_host, req_id, rx)
@@ -2556,7 +3347,7 @@ async fn run_isolated_extract(
             guard.extract_waiters.remove(&req_id);
         }
         return Ok(WebExtractResponse {
-            provider: provider.id().to_string(),
+            provider: tab.id().to_string(),
             ok: false,
             error_code: Some("webview_not_open".into()),
             markdown: String::new(),
@@ -2566,12 +3357,12 @@ async fn run_isolated_extract(
     };
 
     if let Ok(cur) = wv.url() {
-        if !is_inline_host_allowed(provider, custom_host.as_deref(), cur.as_str()) {
+        if !is_inline_host_allowed(&tab, custom_host.as_deref(), cur.as_str()) {
             if let Ok(mut guard) = state.inner.lock() {
                 guard.extract_waiters.remove(&req_id);
             }
             return Ok(WebExtractResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("not_on_provider_page".into()),
                 markdown: String::new(),
@@ -2595,7 +3386,7 @@ async fn run_isolated_extract(
     match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
         Ok(Ok(resp)) => Ok(resp),
         Ok(Err(_)) => Ok(WebExtractResponse {
-            provider: provider.id().to_string(),
+            provider: tab.id().to_string(),
             ok: false,
             error_code: Some("extraction_channel_closed".into()),
             markdown: String::new(),
@@ -2607,7 +3398,7 @@ async fn run_isolated_extract(
                 guard.extract_waiters.remove(&req_id);
             }
             Ok(WebExtractResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("extraction_timed_out".into()),
                 markdown: String::new(),
@@ -2648,10 +3439,10 @@ pub async fn fill_composer(
     provider_raw: &str,
     text: String,
 ) -> Result<WebFillComposerResponse, String> {
-    let provider = WebProvider::parse(provider_raw)?;
+    let tab = WebTabKey::parse(provider_raw)?;
     if !platform::supports_isolated_world() {
         return Ok(WebFillComposerResponse {
-            provider: provider.id().to_string(),
+            provider: tab.id().to_string(),
             ok: false,
             error_code: Some("isolated_world_unsupported".into()),
             selector: None,
@@ -2662,22 +3453,26 @@ pub async fn fill_composer(
             .inner
             .lock()
             .map_err(|_| "Web panel mutex poisoned".to_string())?;
-        let Some(entry) = guard.views.get(&provider) else {
+        let Some(entry) = guard.views.get(&tab) else {
             return Ok(WebFillComposerResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("webview_not_open".into()),
                 selector: None,
             });
         };
         let label = entry.webview_label.clone();
-        let custom_host = entry
-            .custom_url
-            .as_deref()
-            .and_then(|u| Url::parse(u).ok())
-            .and_then(|p| p.host_str().map(|h| h.to_string()));
+        let custom_host = if tab.is_browser() {
+            None
+        } else {
+            entry
+                .custom_url
+                .as_deref()
+                .and_then(|u| Url::parse(u).ok())
+                .and_then(|p| p.host_str().map(|h| h.to_string()))
+        };
         guard.req_seq = guard.req_seq.wrapping_add(1);
-        let req_id = format!("fill_{}_{}", provider.id(), guard.req_seq);
+        let req_id = format!("fill_{}_{}", tab.id(), guard.req_seq);
         let (tx, rx) = tokio::sync::oneshot::channel();
         guard.fill_waiters.insert(req_id.clone(), tx);
         (label, custom_host, req_id, rx)
@@ -2688,7 +3483,7 @@ pub async fn fill_composer(
             guard.fill_waiters.remove(&req_id);
         }
         return Ok(WebFillComposerResponse {
-            provider: provider.id().to_string(),
+            provider: tab.id().to_string(),
             ok: false,
             error_code: Some("webview_not_open".into()),
             selector: None,
@@ -2696,12 +3491,12 @@ pub async fn fill_composer(
     };
 
     if let Ok(cur) = wv.url() {
-        if !is_inline_host_allowed(provider, custom_host.as_deref(), cur.as_str()) {
+        if !is_inline_host_allowed(&tab, custom_host.as_deref(), cur.as_str()) {
             if let Ok(mut guard) = state.inner.lock() {
                 guard.fill_waiters.remove(&req_id);
             }
             return Ok(WebFillComposerResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("not_on_provider_page".into()),
                 selector: None,
@@ -2728,7 +3523,7 @@ pub async fn fill_composer(
                 guard.fill_waiters.remove(&req_id);
             }
             Ok(WebFillComposerResponse {
-                provider: provider.id().to_string(),
+                provider: tab.id().to_string(),
                 ok: false,
                 error_code: Some("composer_timed_out".into()),
                 selector: None,
@@ -2744,10 +3539,13 @@ pub async fn eval_active(
 ) -> Result<String, String> {
     let label = {
         let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-        let active = guard.active.ok_or_else(|| "No active web AI view".to_string())?;
+        let active = guard
+            .active
+            .as_ref()
+            .ok_or_else(|| "No active web AI view".to_string())?;
         guard
             .views
-            .get(&active)
+            .get(active)
             .map(|e| e.webview_label.clone())
             .ok_or_else(|| "Active web AI view is not open".to_string())?
     };
@@ -2760,10 +3558,13 @@ pub async fn eval_active(
 pub fn reload_active(app: &AppHandle<tauri::Wry>, state: &WebPanelState) -> Result<(), String> {
     let label = {
         let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
-        let active = guard.active.ok_or_else(|| "No active web AI view".to_string())?;
+        let active = guard
+            .active
+            .as_ref()
+            .ok_or_else(|| "No active web AI view".to_string())?;
         guard
             .views
-            .get(&active)
+            .get(active)
             .map(|e| e.webview_label.clone())
             .ok_or_else(|| "Active web AI view is not open".to_string())?
     };
@@ -2781,12 +3582,13 @@ pub async fn diag(app: &AppHandle<tauri::Wry>, state: &WebPanelState) -> Result<
     let (active_provider, loaded_providers, visible, active_label) = {
         let guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
         (
-            guard.active.map(|p| p.id().to_string()),
+            guard.active.as_ref().map(|p| p.id().to_string()),
             guard.views.keys().map(|p| p.id().to_string()).collect(),
             guard.visible,
             guard
                 .active
-                .and_then(|p| guard.views.get(&p).map(|e| e.webview_label.clone())),
+                .as_ref()
+                .and_then(|p| guard.views.get(p).map(|e| e.webview_label.clone())),
         )
     };
 
@@ -2821,8 +3623,9 @@ mod tests {
     fn enforces_navigation_allowlist() {
         let decide = |p: WebProvider, custom: Option<&str>, u: &str| {
             let parsed = Url::parse(u).unwrap();
+            let tab = WebTabKey::Provider(p);
             decide_navigation_policy(
-                p,
+                &tab,
                 custom,
                 &[],
                 &NavPolicyInput {
@@ -2867,9 +3670,10 @@ mod tests {
 
     #[test]
     fn detects_auth_popups_only() {
+        let claude = WebTabKey::Provider(WebProvider::Claude);
         assert_eq!(
             decide_popup_policy(
-                WebProvider::Claude,
+                &claude,
                 None,
                 &[],
                 Some(&Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap()),
@@ -2879,7 +3683,7 @@ mod tests {
         );
         assert!(matches!(
             decide_popup_policy(
-                WebProvider::Claude,
+                &claude,
                 None,
                 &[],
                 Some(&Url::parse("https://docs.python.org/3/").unwrap()),

@@ -53,6 +53,82 @@ impl WebProvider {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum WebTabKey {
+    Provider(WebProvider),
+    Browser(String),
+}
+
+impl From<WebProvider> for WebTabKey {
+    fn from(p: WebProvider) -> Self {
+        Self::Provider(p)
+    }
+}
+
+impl WebTabKey {
+    pub fn is_valid_browser_tab_id(raw: &str) -> bool {
+        let Some(rest) = raw.strip_prefix("tab-") else {
+            return false;
+        };
+        !rest.is_empty()
+            && rest.len() <= 24
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if let Ok(p) = WebProvider::parse(trimmed) {
+            return Ok(Self::Provider(p));
+        }
+        if Self::is_valid_browser_tab_id(trimmed) {
+            return Ok(Self::Browser(trimmed.to_string()));
+        }
+        Err(format!("Unknown AI web tab or provider: {raw}"))
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Provider(p) => p.id(),
+            Self::Browser(id) => id.as_str(),
+        }
+    }
+
+    pub fn data_dir_name(&self) -> &str {
+        match self {
+            Self::Provider(p) => p.id(),
+            Self::Browser(_) => "browser",
+        }
+    }
+
+    pub fn adapter_key(&self) -> &str {
+        match self {
+            Self::Provider(p) => p.id(),
+            Self::Browser(_) => "browser",
+        }
+    }
+
+    pub fn default_url(&self) -> &str {
+        match self {
+            Self::Provider(p) => p.default_url(),
+            Self::Browser(_) => "about:blank",
+        }
+    }
+
+    pub fn is_browser(&self) -> bool {
+        matches!(self, Self::Browser(_))
+    }
+
+    pub fn as_provider(&self) -> Option<WebProvider> {
+        match self {
+            Self::Provider(p) => Some(*p),
+            Self::Browser(_) => None,
+        }
+    }
+}
+
 /// ChatGPT / OpenAI first-party & asset domains.
 pub const CHATGPT_DOMAINS: &[&str] = &[
     "chatgpt.com",
@@ -212,6 +288,38 @@ pub fn is_known_sso_host(host: &str) -> bool {
         .any(|d| host_matches_domain(&h, d))
 }
 
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
+}
+
+pub fn is_browser_allowed_url(url: &Url) -> bool {
+    match url.scheme() {
+        "https" => url.host_str().is_some_and(|h| !normalize_host(h).is_empty()),
+        "http" => url.host_str().is_some_and(is_loopback_host),
+        _ => false,
+    }
+}
+
+pub fn validate_browser_url(raw: Option<&str>) -> Result<Url, String> {
+    let target = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Browser tab URL cannot be empty".to_string())?;
+    let parsed = Url::parse(target).map_err(|_| "Invalid browser URL".to_string())?;
+    if !is_browser_allowed_url(&parsed) {
+        return Err("Browser URLs must use https:// (or http://localhost)".into());
+    }
+    Ok(parsed)
+}
+
+pub fn validate_tab_url(tab: &WebTabKey, raw: Option<&str>) -> Result<Url, String> {
+    match tab {
+        WebTabKey::Provider(p) => validate_provider_url(*p, raw),
+        WebTabKey::Browser(_) => validate_browser_url(raw),
+    }
+}
+
 pub fn validate_provider_url(provider: WebProvider, raw: Option<&str>) -> Result<Url, String> {
     let target = raw
         .map(str::trim)
@@ -342,7 +450,7 @@ pub enum NavDecision {
 
 /// Core navigation decision function used by WebKitGTK `decide-policy`.
 pub fn decide_navigation_policy(
-    provider: WebProvider,
+    tab: &WebTabKey,
     custom_host: Option<&str>,
     extra_domains: &[String],
     input: &NavPolicyInput<'_>,
@@ -352,6 +460,7 @@ pub fn decide_navigation_policy(
 
     if !input.is_main_frame {
         if scheme == "https"
+            || (tab.is_browser() && is_browser_allowed_url(input.url))
             || raw == "about:blank"
             || raw == "about:srcdoc"
             || scheme == "blob"
@@ -369,6 +478,33 @@ pub fn decide_navigation_policy(
     if input.is_popup && raw == "about:blank" {
         return NavDecision::Allow;
     }
+
+    let provider = match tab {
+        WebTabKey::Provider(p) => *p,
+        WebTabKey::Browser(_) => {
+            if !matches!(scheme, "https" | "http") {
+                return NavDecision::Block {
+                    reason: "disallowed_scheme",
+                };
+            }
+            let Some(raw_host) = input.url.host_str() else {
+                return NavDecision::Block {
+                    reason: "missing_host",
+                };
+            };
+            if normalize_host(raw_host).is_empty() {
+                return NavDecision::Block {
+                    reason: "missing_host",
+                };
+            }
+            if is_browser_allowed_url(input.url) {
+                return NavDecision::Allow;
+            }
+            return NavDecision::Block {
+                reason: "disallowed_scheme",
+            };
+        }
+    };
 
     if scheme != "https" {
         return NavDecision::Block {
@@ -417,7 +553,7 @@ pub enum PopupDecision {
 
 /// Policy for WebKitGTK `create` / `NewWindowAction` signals.
 pub fn decide_popup_policy(
-    provider: WebProvider,
+    tab: &WebTabKey,
     custom_host: Option<&str>,
     extra_domains: &[String],
     target_url: Option<&Url>,
@@ -442,40 +578,67 @@ pub fn decide_popup_policy(
                 }
             }
         }
-        Some(url) => {
-            if url.scheme() != "https" {
-                return PopupDecision::Block {
-                    reason: "disallowed_popup_scheme",
+        Some(url) => match tab {
+            WebTabKey::Browser(_) => {
+                if !is_browser_allowed_url(url) {
+                    return PopupDecision::Block {
+                        reason: "disallowed_popup_scheme",
+                    };
+                }
+                let Some(raw_host) = url.host_str() else {
+                    return PopupDecision::Block {
+                        reason: "missing_popup_host",
+                    };
                 };
+                let host = normalize_host(raw_host);
+                if host.is_empty() {
+                    return PopupDecision::Block {
+                        reason: "missing_popup_host",
+                    };
+                }
+                if is_known_sso_host(&host) || is_user_gesture {
+                    PopupDecision::AllowRelated
+                } else {
+                    PopupDecision::Block {
+                        reason: "unsolicited_unknown_popup",
+                    }
+                }
             }
-            let Some(raw_host) = url.host_str() else {
-                return PopupDecision::Block {
-                    reason: "missing_popup_host",
+            WebTabKey::Provider(provider) => {
+                if url.scheme() != "https" {
+                    return PopupDecision::Block {
+                        reason: "disallowed_popup_scheme",
+                    };
+                }
+                let Some(raw_host) = url.host_str() else {
+                    return PopupDecision::Block {
+                        reason: "missing_popup_host",
+                    };
                 };
-            };
-            let host = normalize_host(raw_host);
-            if is_known_sso_host(&host) {
-                return PopupDecision::AllowRelated;
-            }
-            if is_allowed_host(provider, custom_host, extra_domains, &host) {
-                if is_user_gesture {
+                let host = normalize_host(raw_host);
+                if is_known_sso_host(&host) {
                     return PopupDecision::AllowRelated;
                 }
-                return PopupDecision::Block {
-                    reason: "unsolicited_non_sso_popup",
-                };
-            }
-            if is_user_gesture {
-                PopupDecision::OpenExternal {
-                    host,
-                    url: url.as_str().to_string(),
+                if is_allowed_host(*provider, custom_host, extra_domains, &host) {
+                    if is_user_gesture {
+                        return PopupDecision::AllowRelated;
+                    }
+                    return PopupDecision::Block {
+                        reason: "unsolicited_non_sso_popup",
+                    };
                 }
-            } else {
-                PopupDecision::Block {
-                    reason: "unsolicited_unknown_popup",
+                if is_user_gesture {
+                    PopupDecision::OpenExternal {
+                        host,
+                        url: url.as_str().to_string(),
+                    }
+                } else {
+                    PopupDecision::Block {
+                        reason: "unsolicited_unknown_popup",
+                    }
                 }
             }
-        }
+        },
     }
 }
 
@@ -554,7 +717,7 @@ pub struct DiagnosticsLog {
 }
 
 pub struct NewDiagEvent<'a> {
-    pub provider: WebProvider,
+    pub provider: &'a WebTabKey,
     pub kind: &'a str,
     pub raw_url: &'a str,
     pub frame_type: &'a str,
@@ -610,8 +773,9 @@ mod tests {
         chain_ok: bool,
     ) -> NavDecision {
         let url = Url::parse(url_str).unwrap();
+        let tab = WebTabKey::Provider(provider);
         decide_navigation_policy(
-            provider,
+            &tab,
             None,
             &[],
             &NavPolicyInput {
@@ -621,6 +785,30 @@ mod tests {
                 is_user_gesture: is_gesture,
                 redirect_chain_started_allowed: chain_ok,
                 is_popup: false,
+            },
+        )
+    }
+
+    fn decide_browser(
+        url_str: &str,
+        is_main: bool,
+        is_redir: bool,
+        is_gesture: bool,
+        is_popup: bool,
+    ) -> NavDecision {
+        let url = Url::parse(url_str).unwrap();
+        let tab = WebTabKey::Browser("tab-demo1".to_string());
+        decide_navigation_policy(
+            &tab,
+            None,
+            &[],
+            &NavPolicyInput {
+                url: &url,
+                is_main_frame: is_main,
+                is_redirect: is_redir,
+                is_user_gesture: is_gesture,
+                redirect_chain_started_allowed: true,
+                is_popup,
             },
         )
     }
@@ -696,7 +884,7 @@ mod tests {
     fn allows_redirects_only_from_allowed_chain() {
         let bounce = Url::parse("https://sso.partner.example.net/bounce?code=123").unwrap();
         let allowed = decide_navigation_policy(
-            WebProvider::Chatgpt,
+            &WebTabKey::Provider(WebProvider::Chatgpt),
             None,
             &[],
             &NavPolicyInput {
@@ -711,7 +899,7 @@ mod tests {
         assert_eq!(allowed, NavDecision::Allow);
 
         let blocked = decide_navigation_policy(
-            WebProvider::Chatgpt,
+            &WebTabKey::Provider(WebProvider::Chatgpt),
             None,
             &[],
             &NavPolicyInput {
@@ -798,7 +986,7 @@ mod tests {
         let blank = Url::parse("about:blank").unwrap();
         assert_eq!(
             decide_navigation_policy(
-                WebProvider::Claude,
+                &WebTabKey::Provider(WebProvider::Claude),
                 None,
                 &[],
                 &NavPolicyInput {
@@ -831,7 +1019,7 @@ mod tests {
 
         let corp = Url::parse("https://login.sso.example.edu/auth").unwrap();
         let dec = decide_navigation_policy(
-            WebProvider::Claude,
+            &WebTabKey::Provider(WebProvider::Claude),
             None,
             &extra,
             &NavPolicyInput {
@@ -848,31 +1036,32 @@ mod tests {
 
     #[test]
     fn popup_policy_requires_gesture_or_known_sso_and_redirects_unknown_user_clicks() {
+        let claude = WebTabKey::Provider(WebProvider::Claude);
         let google = Url::parse("https://accounts.google.co.in/o/oauth2/v2/auth").unwrap();
         assert_eq!(
-            decide_popup_policy(WebProvider::Claude, None, &[], Some(&google), false),
+            decide_popup_policy(&claude, None, &[], Some(&google), false),
             PopupDecision::AllowRelated
         );
 
         let unknown = Url::parse("https://docs.python.org/3/").unwrap();
         assert!(matches!(
-            decide_popup_policy(WebProvider::Claude, None, &[], Some(&unknown), true),
+            decide_popup_policy(&claude, None, &[], Some(&unknown), true),
             PopupDecision::OpenExternal { .. }
         ));
         assert_eq!(
-            decide_popup_policy(WebProvider::Claude, None, &[], Some(&unknown), false),
+            decide_popup_policy(&claude, None, &[], Some(&unknown), false),
             PopupDecision::Block {
                 reason: "unsolicited_unknown_popup"
             }
         );
         assert_eq!(
-            decide_popup_policy(WebProvider::Claude, None, &[], None, false),
+            decide_popup_policy(&claude, None, &[], None, false),
             PopupDecision::Block {
                 reason: "unsolicited_blank_popup"
             }
         );
         assert_eq!(
-            decide_popup_policy(WebProvider::Claude, None, &[], None, true),
+            decide_popup_policy(&claude, None, &[], None, true),
             PopupDecision::AllowRelated
         );
     }
@@ -900,10 +1089,11 @@ mod tests {
         assert!(!clean.contains("secret"));
 
         let mut log = DiagnosticsLog::default();
+        let claude = WebTabKey::Provider(WebProvider::Claude);
         for i in 0..150 {
             let url = format!("https://evil{i}.example.com/oauth?code=secret_{i}#token=frag_{i}");
             log.record(NewDiagEvent {
-                provider: WebProvider::Claude,
+                provider: &claude,
                 kind: "blocked_nav",
                 raw_url: &url,
                 frame_type: "main",
@@ -922,5 +1112,108 @@ mod tests {
             assert!(!ev.url.contains("secret_"));
             assert!(!ev.detail.contains("leak123"));
         }
+    }
+
+    #[test]
+    fn parses_web_tab_keys_and_validates_browser_urls() {
+        assert_eq!(WebTabKey::parse("chatgpt").unwrap(), WebTabKey::Provider(WebProvider::Chatgpt));
+        assert_eq!(WebTabKey::parse("CLAUDE").unwrap(), WebTabKey::Provider(WebProvider::Claude));
+        let b = WebTabKey::parse("tab-study_1").unwrap();
+        assert_eq!(b.id(), "tab-study_1");
+        assert_eq!(b.data_dir_name(), "browser");
+        assert_eq!(b.adapter_key(), "browser");
+        assert!(b.is_browser());
+
+        assert!(WebTabKey::parse("tab-").is_err());
+        assert!(WebTabKey::parse("tab-UPPER").is_err());
+        assert!(WebTabKey::parse("tab-bad/slash").is_err());
+        assert!(WebTabKey::parse("tab-1234567890123456789012345").is_err());
+        assert!(WebTabKey::parse("unknown").is_err());
+
+        assert!(validate_browser_url(Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).is_ok());
+        assert!(validate_browser_url(Some("https://en.wikipedia.org/wiki/Rust")).is_ok());
+        assert!(validate_browser_url(Some("http://localhost:1420/?mockWeb=1")).is_ok());
+        assert!(validate_browser_url(Some("http://127.0.0.1:8080/docs")).is_ok());
+        assert!(validate_browser_url(Some("http://[::1]:3000/")).is_ok());
+
+        for bad in [
+            None,
+            Some(""),
+            Some("http://example.com"),
+            Some("file:///etc/passwd"),
+            Some("tdfile://localhost/img.png"),
+            Some("javascript:alert(1)"),
+            Some("data:text/html,hi"),
+            Some("blob:https://youtube.com/abc"),
+        ] {
+            assert!(validate_browser_url(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn browser_navigation_and_popup_policy_allows_https_and_loopback_blocks_dangerous_schemes() {
+        for ok_url in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://duckduckgo.com/?q=rust+traits",
+            "https://en.wikipedia.org/wiki/POSIX",
+            "http://localhost:1420/",
+            "http://127.0.0.1:5173/test",
+            "http://[::1]:8000/",
+        ] {
+            assert_eq!(decide_browser(ok_url, true, false, false, false), NavDecision::Allow);
+            assert_eq!(decide_browser(ok_url, true, true, false, false), NavDecision::Allow);
+            assert_eq!(decide_browser(ok_url, false, false, false, false), NavDecision::Allow);
+        }
+
+        for bad_url in [
+            "http://example.com/login",
+            "file:///etc/passwd",
+            "tdfile://localhost/note.png",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://youtube.com/123",
+        ] {
+            assert!(
+                matches!(
+                    decide_browser(bad_url, true, false, true, false),
+                    NavDecision::Block { .. }
+                ),
+                "must block top-level browser nav: {bad_url}"
+            );
+        }
+
+        for bad_sub in ["http://example.com/ad", "file:///etc/passwd", "tdfile://x/y", "javascript:alert(1)"] {
+            assert_eq!(
+                decide_browser(bad_sub, false, false, false, false),
+                NavDecision::Block {
+                    reason: "disallowed_subframe_scheme"
+                }
+            );
+        }
+
+        let browser = WebTabKey::Browser("tab-yt1".into());
+        let yt_pop = Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+        assert_eq!(
+            decide_popup_policy(&browser, None, &[], Some(&yt_pop), false),
+            PopupDecision::AllowRelated
+        );
+        let gesture_pop = Url::parse("https://www.youtube.com/watch?v=abc").unwrap();
+        assert_eq!(
+            decide_popup_policy(&browser, None, &[], Some(&gesture_pop), true),
+            PopupDecision::AllowRelated
+        );
+        assert_eq!(
+            decide_popup_policy(&browser, None, &[], Some(&gesture_pop), false),
+            PopupDecision::Block {
+                reason: "unsolicited_unknown_popup"
+            }
+        );
+        let file_pop = Url::parse("file:///etc/passwd").unwrap();
+        assert_eq!(
+            decide_popup_policy(&browser, None, &[], Some(&file_pop), true),
+            PopupDecision::Block {
+                reason: "disallowed_popup_scheme"
+            }
+        );
     }
 }

@@ -1,9 +1,10 @@
 import { api } from '../api';
 import { hasMath } from '../math/paste';
+import { isBrowserTabId } from './browserTabs';
 import { collectInsertImages } from './insert';
 import { safeImageSrc } from './markdownRender';
 import webSelectorsJson from './web_selectors.json';
-import type { ClipboardSnapshot, PendingInsertRequest, WebProviderId } from './types';
+import type { ClipboardSnapshot, PendingInsertRequest, WebProviderId, WebTabKey } from './types';
 
 /**
  * Mirrored reference of Rust's Web-mode domain allow-list (`src-tauri/src/ai/web_policy.rs`).
@@ -122,6 +123,15 @@ const PROVIDER_REPLY_SELECTORS: Record<WebProviderId, string[]> = {
   ],
 };
 
+const BROWSER_PAGE_SELECTORS: string[] = [
+  'article',
+  'main',
+  '#description-inner',
+  '#mw-content-text',
+  '.markdown-body',
+  'body',
+];
+
 export interface ProviderSelectorAdapter {
   container: string[];
   message: string[];
@@ -135,8 +145,8 @@ export interface ProviderSelectorAdapter {
   composer?: string[];
 }
 
-export const WEB_PROVIDER_ADAPTER_DEFAULTS: Record<WebProviderId, ProviderSelectorAdapter> =
-  webSelectorsJson as Record<WebProviderId, ProviderSelectorAdapter>;
+export const WEB_PROVIDER_ADAPTER_DEFAULTS: Record<WebProviderId | 'browser', ProviderSelectorAdapter> =
+  webSelectorsJson as unknown as Record<WebProviderId | 'browser', ProviderSelectorAdapter>;
 
 /** Fallback HTML-to-Markdown converter preserving KaTeX annotations when isolated world is unavailable. */
 export function htmlToMarkdownWithMath(html: string): string {
@@ -205,8 +215,10 @@ export function extractSelectionScript(): string {
   })()`;
 }
 
-export function extractLastReplyScript(provider: WebProviderId): string {
-  const selectors = JSON.stringify(PROVIDER_REPLY_SELECTORS[provider]);
+export function extractLastReplyScript(provider: WebTabKey): string {
+  const selectors = JSON.stringify(
+    isBrowserTabId(provider) ? BROWSER_PAGE_SELECTORS : PROVIDER_REPLY_SELECTORS[provider],
+  );
   return `(() => {
     try {
       const selectors = ${selectors};

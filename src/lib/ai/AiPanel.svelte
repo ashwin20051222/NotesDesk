@@ -1,11 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import Icon from '../components/Icon.svelte';
   import Segmented from '../ui/Segmented.svelte';
   import AddToNotePopover from './AddToNotePopover.svelte';
   import ChatView from './ChatView.svelte';
+  import PipMockWindow from './PipMockWindow.svelte';
   import WebPane from './WebPane.svelte';
+  import { formatBrowserTabTitle, isBrowserTabId } from './browserTabs';
   import { executeInsert } from './insert';
   import { prefs } from '../prefs.svelte';
   import { store } from '../store.svelte';
@@ -19,7 +22,12 @@
     AI_PANEL_MIN_WIDTH,
     aiState,
   } from './ai.svelte';
-  import type { AiMode, PendingInsertRequest, WebProviderId } from './types';
+  import type {
+    DefaultAiMode,
+    PendingInsertRequest,
+    WebPipState,
+    WebProviderId,
+  } from './types';
 
   let {
     workspaceWidth,
@@ -68,12 +76,16 @@
     pendingInsert = req;
   }
 
-  const modeOptions: { value: AiMode; label: string }[] = [
+  const modeOptions: { value: DefaultAiMode; label: string }[] = [
     { value: 'api', label: t('ai.modes.api') },
     { value: 'chatgpt', label: t('ai.modes.chatgpt') },
     { value: 'claude', label: t('ai.modes.claude') },
     { value: 'gemini', label: t('ai.modes.gemini') },
   ];
+
+  const segmentedValue = $derived<DefaultAiMode>(
+    isBrowserTabId(prefs.aiMode) ? ('' as DefaultAiMode) : prefs.aiMode,
+  );
 
   const WEB_LABELS: Record<WebProviderId, string> = {
     chatgpt: t('ai.modes.chatgpt'),
@@ -133,7 +145,42 @@
   }
 
   onMount(() => {
+    const onMockPip = (e: Event) => {
+      const detail = (e as CustomEvent<WebPipState>).detail;
+      if (detail) aiState.setPipState(detail);
+    };
+    window.addEventListener('td:mock-web-pip-state', onMockPip);
+
+    let disposed = false;
+    let unlistenPip: (() => void) | undefined;
+    if (isDesktop()) {
+      void api
+        .aiWebGetPipState()
+        .then((st) => {
+          if (!disposed && st) aiState.setPipState(st);
+        })
+        .catch(() => {});
+      void listen<WebPipState>('td-ai-web-pip-state', (ev) => {
+        if (ev.payload) aiState.setPipState(ev.payload);
+      })
+        .then((u) => {
+          if (disposed) u();
+          else unlistenPip = u;
+        })
+        .catch(() => {});
+    } else if (allowMockWeb) {
+      void api
+        .aiWebGetPipState()
+        .then((st) => {
+          if (!disposed && st) aiState.setPipState(st);
+        })
+        .catch(() => {});
+    }
+
     return () => {
+      disposed = true;
+      window.removeEventListener('td:mock-web-pip-state', onMockPip);
+      unlistenPip?.();
       aiState.draggingDivider = false;
       if (!prefs.aiKeepWebSessions) {
         void api.aiWebClose().catch(() => {});
@@ -171,11 +218,56 @@
     <div class="head-switcher">
       <Segmented
         options={modeOptions}
-        value={prefs.aiMode}
+        value={segmentedValue}
         onchange={(m) => aiState.setMode(m)}
         label={t('ai.panel.modeSwitcher')}
       />
+      {#each prefs.aiBrowserTabs as tab (tab.id)}
+        {@const tabTitle = formatBrowserTabTitle(tab.url, tab.title)}
+        <div
+          class="browser-tab-chip"
+          class:active={prefs.aiMode === tab.id}
+          data-tab-id={tab.id}
+        >
+          <button
+            type="button"
+            class="browser-tab-btn"
+            aria-pressed={prefs.aiMode === tab.id}
+            data-tip={tab.url || tabTitle}
+            onclick={() => aiState.setMode(tab.id)}
+          >
+            <Icon
+              name={aiState.pipState.active && aiState.pipState.provider === tab.id ? 'pip' : 'globe'}
+              size={12}
+            />
+            <span class="browser-tab-label">{tabTitle}</span>
+          </button>
+          <button
+            type="button"
+            class="browser-tab-close"
+            aria-label={t('ai.browser.closeTab', { title: tabTitle })}
+            data-tip={t('ai.browser.closeTab', { title: tabTitle })}
+            onclick={(e) => {
+              e.stopPropagation();
+              aiState.closeBrowserTab(tab.id);
+            }}
+          >
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      {/each}
     </div>
+    <button
+      type="button"
+      class="icon-btn browser-add-btn"
+      data-testid="ai-browser-add-tab"
+      data-tip={t('ai.browser.newTab')}
+      aria-label={t('ai.browser.newTab')}
+      onclick={() => aiState.openBrowserTab()}
+    >
+      <Icon name="plus" size={14} />
+    </button>
+    <span class="head-divider" aria-hidden="true"></span>
     <div class="head-actions">
       {#if prefs.aiMode === 'api'}
         <button
@@ -217,6 +309,39 @@
         />
       {/if}
     </div>
+  {:else if isBrowserTabId(prefs.aiMode)}
+    {@const browserTab = prefs.aiBrowserTabs.find((tab) => tab.id === prefs.aiMode)}
+    <div class="panel-body web-body">
+      {#if !browserTab}
+        <div class="panel-empty">
+          <button class="btn small raised" onclick={() => aiState.openBrowserTab()}>
+            <Icon name="plus" size={14} />
+            {t('ai.browser.newTab')}
+          </button>
+        </div>
+      {:else if !isDesktop() && !allowMockWeb}
+        <div class="panel-empty">
+          <Icon name="external" size={20} />
+          <p>{t('ai.panel.desktopOnly')}</p>
+          {#if browserTab.url}
+            <button class="btn small raised" onclick={() => void openUrl(browserTab.url).catch((e) => ui.error(e))}>
+              <Icon name="arrow-up-right" size={14} />
+              {t('ai.panel.openExternal')}
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <WebPane
+          tabKey={browserTab.id}
+          kind="browser"
+          title={browserTab.title}
+          url={browserTab.url}
+          onNavigateUrl={(nextUrl) => aiState.updateBrowserTab(browserTab.id, { url: nextUrl })}
+          onTitleChange={(nextTitle) => aiState.updateBrowserTab(browserTab.id, { title: nextTitle })}
+          onRequestInsert={(req) => void requestInsert(req)}
+        />
+      {/if}
+    </div>
   {:else}
     {@const webId = prefs.aiMode as WebProviderId}
     {@const webCfg = prefs.aiWebProviders[webId]}
@@ -237,7 +362,9 @@
         </div>
       {:else}
         <WebPane
-          provider={webId}
+          tabKey={webId}
+          kind="provider"
+          title={WEB_LABELS[webId]}
           url={webCfg.url}
           onRequestInsert={(req) => void requestInsert(req)}
         />
@@ -245,6 +372,10 @@
     </div>
   {/if}
 </aside>
+
+{#if !isDesktop() && allowMockWeb && aiState.pipState.active}
+  <PipMockWindow pipState={aiState.pipState} />
+{/if}
 
 {#if pendingInsert}
   <AddToNotePopover
@@ -341,19 +472,93 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     padding: 8px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--bg-sidebar);
   }
   .head-switcher {
+    flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
   }
   .head-switcher :global(.segmented button) {
     padding: 0 9px;
     font-size: var(--fs-footnote);
+  }
+  .browser-tab-chip {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    height: var(--h-sm);
+    max-width: 140px;
+    padding: 0 4px 0 7px;
+    gap: 2px;
+    border-radius: var(--r-sm);
+    background: var(--fill-2);
+    border: 1px solid transparent;
+    color: var(--text-2);
+    transition:
+      background-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
+  }
+  .browser-tab-chip.active {
+    background: var(--knob);
+    color: var(--text);
+    border-color: var(--hairline);
+    box-shadow: var(--shadow-sm);
+  }
+  .browser-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    font-size: var(--fs-footnote);
+    font-weight: var(--fw-500);
+    color: inherit;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+  }
+  .browser-tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .browser-tab-close {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    color: var(--text-3);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+  }
+  .browser-tab-close:hover {
+    background: var(--fill-3);
+    color: var(--text);
+  }
+  .browser-add-btn {
+    flex: none;
+    width: 26px;
+    height: 26px;
+  }
+  .head-divider {
+    flex: none;
+    width: 1px;
+    height: 16px;
+    background: var(--hairline);
   }
   .head-actions {
     display: flex;

@@ -2,7 +2,7 @@
 //! patterns, and host->world configuration for Web-mode inline "Add to note" buttons.
 
 use super::images::{sniff_raster_image, MAX_IMPORT_IMAGE_BYTES};
-use super::web_policy::{host_matches_domain, WebProvider};
+use super::web_policy::{host_matches_domain, is_browser_allowed_url, WebProvider, WebTabKey};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -95,10 +95,11 @@ impl InlineConfig {
         self
     }
 
-    pub fn boot_json(&self, nonce: &str, provider: WebProvider) -> Result<String, String> {
+    pub fn boot_json(&self, nonce: &str, tab: &WebTabKey) -> Result<String, String> {
         let mut obj = serde_json::json!({
             "nonce": nonce,
-            "provider": provider.id(),
+            "provider": tab.id(),
+            "adapterKey": tab.adapter_key(),
             "enabled": self.enabled,
             "providers": {
                 "chatgpt": self.providers.chatgpt,
@@ -358,15 +359,20 @@ pub fn format_fenced_code(language: &str, code: &str) -> String {
     format!("{fence}{lang}\n{code}\n{fence}")
 }
 
-/// Only provider-owned hosts (and explicit custom provider host) are permitted
-/// to send inline DOM extraction messages — never SSO or unknown origins.
+/// Only provider-owned hosts (and explicit custom provider host), or allowed browser URLs
+/// (`https://` and loopback `http://`) for browser tabs, are permitted to send inline DOM
+/// extraction messages — never SSO or unknown origins on fixed AI providers.
 pub fn is_inline_host_allowed(
-    provider: WebProvider,
+    tab: &WebTabKey,
     custom_host: Option<&str>,
     current_url: &str,
 ) -> bool {
     let Ok(parsed) = Url::parse(current_url.trim()) else {
         return false;
+    };
+    let provider = match tab {
+        WebTabKey::Provider(p) => *p,
+        WebTabKey::Browser(_) => return is_browser_allowed_url(&parsed),
     };
     if parsed.scheme() != "https" {
         return false;
@@ -389,12 +395,20 @@ pub fn is_inline_host_allowed(
     false
 }
 
-/// WebKitGTK `UserScript` / `UserStyleSheet` allow-list URL patterns scoped exclusively
-/// to the provider's own hosts (never SSO / anti-bot / external origins).
-pub fn provider_inline_allow_patterns(
-    provider: WebProvider,
-    custom_host: Option<&str>,
-) -> Vec<String> {
+/// WebKitGTK `UserScript` / `UserStyleSheet` allow-list URL patterns scoped to the tab's
+/// permitted origins.
+pub fn inline_allow_patterns(tab: &WebTabKey, custom_host: Option<&str>) -> Vec<String> {
+    let provider = match tab {
+        WebTabKey::Provider(p) => *p,
+        WebTabKey::Browser(_) => {
+            return vec![
+                "https://*/*".into(),
+                "http://localhost/*".into(),
+                "http://127.0.0.1/*".into(),
+                "http://[::1]/*".into(),
+            ];
+        }
+    };
     let mut patterns: Vec<String> = match provider {
         WebProvider::Chatgpt => vec![
             "https://chatgpt.com/*".into(),
@@ -490,7 +504,7 @@ fn validate_image_entry(raw: RawInlineImage) -> Result<InlineImagePayload, &'sta
 
 pub fn validate_and_parse_inline_message(
     raw_json: &str,
-    provider: WebProvider,
+    tab: &WebTabKey,
     custom_host: Option<&str>,
     current_url: &str,
     expected_nonce: &str,
@@ -500,7 +514,7 @@ pub fn validate_and_parse_inline_message(
     if raw_json.is_empty() || raw_json.len() > MAX_RAW_INLINE_JSON_BYTES {
         return Err("message_exceeds_raw_size_limit");
     }
-    if !is_inline_host_allowed(provider, custom_host, current_url) {
+    if !is_inline_host_allowed(tab, custom_host, current_url) {
         return Err("disallowed_current_host");
     }
 
@@ -544,13 +558,13 @@ pub fn validate_and_parse_inline_message(
 
     if msg_type == "ping" {
         let mut health = msg.health.ok_or("missing_ping_health")?;
-        health.provider = provider.id().to_string();
+        health.provider = tab.id().to_string();
         return Ok(ValidatedInlineMessage::Ping(health));
     }
 
     if msg_type == "reply_status" {
         let mut status = msg.status.ok_or("missing_reply_status")?;
-        status.provider = provider.id().to_string();
+        status.provider = tab.id().to_string();
         return Ok(ValidatedInlineMessage::ReplyStatus(status));
     }
 
@@ -722,7 +736,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &bad,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/c/1",
                 NONCE,
@@ -741,7 +755,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &missing,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/c/1",
                 NONCE,
@@ -766,7 +780,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &bad_type,
-                WebProvider::Claude,
+                &WebTabKey::Provider(WebProvider::Claude),
                 None,
                 "https://claude.ai/chat/1",
                 NONCE,
@@ -786,7 +800,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &ok_msg,
-                WebProvider::Claude,
+                &WebTabKey::Provider(WebProvider::Claude),
                 None,
                 "https://accounts.google.com/o/oauth2/auth",
                 NONCE,
@@ -812,7 +826,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &huge_msg,
-                WebProvider::Gemini,
+                &WebTabKey::Provider(WebProvider::Gemini),
                 None,
                 "https://gemini.google.com/app",
                 NONCE,
@@ -841,7 +855,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &many_msg,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/",
                 NONCE,
@@ -863,7 +877,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &svg_msg,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/",
                 NONCE,
@@ -892,7 +906,7 @@ mod tests {
             assert!(
                 validate_and_parse_inline_message(
                     &valid,
-                    WebProvider::Chatgpt,
+                    &WebTabKey::Provider(WebProvider::Chatgpt),
                     None,
                     "https://chatgpt.com/",
                     NONCE,
@@ -905,7 +919,7 @@ mod tests {
         assert_eq!(
             validate_and_parse_inline_message(
                 &valid,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/",
                 NONCE,
@@ -919,7 +933,7 @@ mod tests {
         assert!(
             validate_and_parse_inline_message(
                 &valid,
-                WebProvider::Chatgpt,
+                &WebTabKey::Provider(WebProvider::Chatgpt),
                 None,
                 "https://chatgpt.com/",
                 NONCE,
@@ -945,7 +959,7 @@ mod tests {
 
         let parsed = validate_and_parse_inline_message(
             &code_msg,
-            WebProvider::Claude,
+            &WebTabKey::Provider(WebProvider::Claude),
             None,
             "https://claude.ai/chat/abc",
             NONCE,
@@ -981,7 +995,7 @@ mod tests {
         .to_string();
         assert!(validate_and_parse_inline_message(
             &img_msg,
-            WebProvider::Chatgpt,
+            &WebTabKey::Provider(WebProvider::Chatgpt),
             None,
             "https://chatgpt.com/",
             NONCE,
@@ -996,12 +1010,18 @@ mod tests {
 
     #[test]
     fn boot_json_includes_default_adapters_and_parses_extract_and_status_results() {
-        let boot: serde_json::Value =
-            serde_json::from_str(&InlineConfig::default().boot_json(NONCE, WebProvider::Chatgpt).unwrap())
-                .unwrap();
+        let boot: serde_json::Value = serde_json::from_str(
+            &InlineConfig::default()
+                .boot_json(NONCE, &WebTabKey::Provider(WebProvider::Chatgpt))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(boot["provider"], "chatgpt");
+        assert_eq!(boot["adapterKey"], "chatgpt");
         assert!(boot["defaultAdapters"]["chatgpt"]["adExclude"].is_array());
         assert!(boot["defaultAdapters"]["claude"]["composer"].is_array());
         assert!(boot["defaultAdapters"]["gemini"]["composer"].is_array());
+        assert!(boot["defaultAdapters"]["browser"]["content"].is_array());
 
         let mut rl = InlineRateLimiter::default();
         let now = Instant::now();
@@ -1020,7 +1040,7 @@ mod tests {
         .to_string();
         match validate_and_parse_inline_message(
             &extract_msg,
-            WebProvider::Chatgpt,
+            &WebTabKey::Provider(WebProvider::Chatgpt),
             None,
             "https://chatgpt.com/c/1",
             NONCE,
@@ -1059,7 +1079,7 @@ mod tests {
         .to_string();
         match validate_and_parse_inline_message(
             &status_msg,
-            WebProvider::Gemini,
+            &WebTabKey::Provider(WebProvider::Gemini),
             None,
             "https://gemini.google.com/app",
             NONCE,
@@ -1074,6 +1094,75 @@ mod tests {
                 assert_eq!(s.last_reply_image_count, 2);
             }
             _ => panic!("expected ReplyStatus"),
+        }
+    }
+
+    #[test]
+    fn browser_tab_inline_validation_allows_https_and_loopback_blocks_file_and_remote_http() {
+        let browser = WebTabKey::Browser("tab-wiki_1".into());
+        let boot: serde_json::Value =
+            serde_json::from_str(&InlineConfig::default().boot_json(NONCE, &browser).unwrap())
+                .unwrap();
+        assert_eq!(boot["provider"], "tab-wiki_1");
+        assert_eq!(boot["adapterKey"], "browser");
+
+        let patterns = inline_allow_patterns(&browser, None);
+        assert!(patterns.contains(&"https://*/*".to_string()));
+        assert!(patterns.contains(&"http://localhost/*".to_string()));
+        assert!(patterns.contains(&"http://127.0.0.1/*".to_string()));
+
+        let mut rl = InlineRateLimiter::default();
+        let now = Instant::now();
+        let sel_msg = serde_json::json!({
+            "nonce": NONCE,
+            "type": "add_selection",
+            "markdown": "POSIX defines standard OS interfaces.",
+        })
+        .to_string();
+
+        for allowed_url in [
+            "https://en.wikipedia.org/wiki/POSIX",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "http://localhost:1420/?mockWeb=1",
+            "http://127.0.0.1:8080/docs",
+            "http://[::1]:3000/page",
+        ] {
+            assert!(
+                validate_and_parse_inline_message(
+                    &sel_msg,
+                    &browser,
+                    None,
+                    allowed_url,
+                    NONCE,
+                    &mut rl,
+                    now + Duration::from_secs(10),
+                )
+                .is_ok(),
+                "expected allowed browser inline url: {allowed_url}"
+            );
+            rl = InlineRateLimiter::default();
+        }
+
+        for blocked_url in [
+            "file:///etc/passwd",
+            "tdfile://localhost/image.png",
+            "http://example.com/article",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                validate_and_parse_inline_message(
+                    &sel_msg,
+                    &browser,
+                    None,
+                    blocked_url,
+                    NONCE,
+                    &mut rl,
+                    now,
+                )
+                .unwrap_err(),
+                "disallowed_current_host",
+                "must reject browser inline url: {blocked_url}"
+            );
         }
     }
 }

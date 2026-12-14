@@ -8,7 +8,8 @@ import type { Assignment, CalEvent, CardReview, CellValue, Course, DatabaseSchem
 import { TEMPLATES } from './lib/db/templates';
 import { prefs } from './lib/prefs.svelte';
 import { lookupCapabilities } from './lib/ai/modelCapabilities';
-import type { AiChatHistory, AiModelOption, ApiProviderId } from './lib/ai/types';
+import { formatBrowserTabTitle, isBrowserTabId, parseYouTubeVideoId } from './lib/ai/browserTabs';
+import type { AiChatHistory, AiModelOption, ApiProviderId, WebNavEvent, WebPipState, WebTabKey } from './lib/ai/types';
 
 type Row = PageMeta & { content: string; text: string };
 
@@ -33,6 +34,46 @@ const load = (): Row[] => {
 let rows: Row[] = load().map((r) => ({ ...r, tags: r.tags ?? [], kind: r.kind ?? '' }));
 const persist = () => localStorage.setItem(KEY, JSON.stringify(rows));
 /** Shared pages' Yjs state (kept in SQLite by the real backend). */
+const MOCK_WEB_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAQklEQVR42u3NQQ0AAAgEIHXXP7Mln8BVAQ2Sye7kKBAgQIAAAQIECBAgQIAAAQIECBAgQIAAAQIECBAgQIDAfwEXhQB9x66r3AAAAABJRU5ErkJggg==';
+
+interface MockWebTabState {
+  history: string[];
+  index: number;
+  title: string;
+}
+
+const mockWebTabs = new Map<string, MockWebTabState>();
+let mockActiveWebProvider: string | null = null;
+let mockPipState: WebPipState = {
+  active: false,
+  provider: null,
+  url: null,
+  title: null,
+  alwaysOnTop: true,
+};
+
+function mockTitleForUrl(url: string): string {
+  const yt = parseYouTubeVideoId(url);
+  if (yt) return `Systems Lecture (${yt}) - YouTube`;
+  return formatBrowserTabTitle(url);
+}
+
+function emitMockNav(provider: string, entry: MockWebTabState) {
+  const url = entry.history[entry.index] ?? '';
+  const detail: WebNavEvent = {
+    provider: provider as WebTabKey,
+    url,
+    title: entry.title,
+    canGoBack: entry.index > 0,
+    canGoForward: entry.index < entry.history.length - 1,
+  };
+  window.dispatchEvent(new CustomEvent('td:mock-web-nav', { detail }));
+}
+
+function emitMockPip() {
+  window.dispatchEvent(new CustomEvent('td:mock-web-pip-state', { detail: { ...mockPipState } }));
+}
 const yjs = new Map<string, Uint8Array>();
 
 function make(parentId: string | null, title = '', icon = '', content = ''): Row {
@@ -1005,17 +1046,23 @@ mockIPC((cmd, payload) => {
         localStorage.setItem('thoughtdesk.devmock.secrets', JSON.stringify(stored));
         return { configured: false, last4: null, backend: 'file' };
       }
-      case 'ai_web_diag':
+      case 'ai_web_diag': {
+        const currentUrl = mockActiveWebProvider
+          ? (mockWebTabs.get(mockActiveWebProvider)?.history[
+              mockWebTabs.get(mockActiveWebProvider)?.index ?? 0
+            ] ?? null)
+          : null;
         return {
           strategy: 'dev-mock',
           sessionType: 'browser',
-          activeProvider: null,
-          loadedProviders: [],
-          visible: false,
+          activeProvider: mockActiveWebProvider,
+          loadedProviders: [...mockWebTabs.keys()],
+          visible: Boolean(mockActiveWebProvider),
           containerOk: true,
           childAllocation: null,
-          currentUrl: null,
+          currentUrl,
         };
+      }
       case 'ai_web_diag_events':
         return JSON.parse(localStorage.getItem('thoughtdesk.devmock.webDiagEvents') ?? '[]');
       case 'ai_web_diag_clear':
@@ -1024,15 +1071,124 @@ mockIPC((cmd, payload) => {
       case 'ai_web_set_extra_domains':
         return Array.isArray(a.domains) ? a.domains : [];
       case 'ai_web_open':
-      case 'ai_web_retry':
+      case 'ai_web_retry': {
+        const provider = String(a.provider ?? 'chatgpt');
+        const url = typeof a.customUrl === 'string' ? a.customUrl : '';
+        mockActiveWebProvider = provider;
+        if (cmd === 'ai_web_open' && isBrowserTabId(provider) && mockWebTabs.has(provider)) {
+          const existing = mockWebTabs.get(provider)!;
+          setTimeout(() => emitMockNav(provider, existing), 0);
+          return null;
+        }
+        if (url) {
+          const entry: MockWebTabState = {
+            history: [url],
+            index: 0,
+            title: mockTitleForUrl(url),
+          };
+          mockWebTabs.set(provider, entry);
+          if (isBrowserTabId(provider)) {
+            setTimeout(() => emitMockNav(provider, entry), 0);
+          }
+        }
+        return null;
+      }
+      case 'ai_web_navigate': {
+        const provider = String(a.provider ?? '');
+        const url = String(a.url ?? '');
+        const existing = mockWebTabs.get(provider);
+        const history = existing ? [...existing.history.slice(0, existing.index + 1), url] : [url];
+        const entry: MockWebTabState = {
+          history,
+          index: history.length - 1,
+          title: mockTitleForUrl(url),
+        };
+        mockWebTabs.set(provider, entry);
+        emitMockNav(provider, entry);
+        if (mockPipState.active && mockPipState.provider === provider) {
+          mockPipState = { ...mockPipState, url, title: entry.title };
+          emitMockPip();
+        }
+        return null;
+      }
+      case 'ai_web_go_back': {
+        const provider = String(a.provider ?? '');
+        const entry = mockWebTabs.get(provider);
+        if (!entry || entry.index <= 0) return false;
+        entry.index -= 1;
+        entry.title = mockTitleForUrl(entry.history[entry.index]);
+        emitMockNav(provider, entry);
+        return true;
+      }
+      case 'ai_web_go_forward': {
+        const provider = String(a.provider ?? '');
+        const entry = mockWebTabs.get(provider);
+        if (!entry || entry.index >= entry.history.length - 1) return false;
+        entry.index += 1;
+        entry.title = mockTitleForUrl(entry.history[entry.index]);
+        emitMockNav(provider, entry);
+        return true;
+      }
+      case 'ai_web_set_pip': {
+        const provider = String(a.provider ?? '') as WebTabKey;
+        const enabled = Boolean(a.enabled);
+        if (enabled) {
+          const entry = mockWebTabs.get(provider);
+          const url = entry?.history[entry.index] ?? null;
+          const title = entry?.title ?? (url ? mockTitleForUrl(url) : provider);
+          mockPipState = {
+            active: true,
+            provider,
+            url,
+            title,
+            alwaysOnTop: mockPipState.alwaysOnTop,
+          };
+        } else if (mockPipState.provider === provider || !a.provider) {
+          mockPipState = {
+            active: false,
+            provider: null,
+            url: null,
+            title: null,
+            alwaysOnTop: mockPipState.alwaysOnTop,
+          };
+        }
+        emitMockPip();
+        return { ...mockPipState };
+      }
+      case 'ai_web_get_pip_state':
+        return { ...mockPipState };
       case 'ai_web_set_bounds':
       case 'ai_web_hide':
       case 'ai_web_show':
-      case 'ai_web_close':
       case 'ai_web_clear_data':
       case 'ai_web_reload':
       case 'ai_web_set_inline_config':
         return null;
+      case 'ai_web_close': {
+        const provider = a.provider ? String(a.provider) : null;
+        if (provider) {
+          mockWebTabs.delete(provider);
+          if (mockActiveWebProvider === provider) mockActiveWebProvider = null;
+          if (mockPipState.active && mockPipState.provider === provider) {
+            mockPipState = {
+              active: false,
+              provider: null,
+              url: null,
+              title: null,
+              alwaysOnTop: mockPipState.alwaysOnTop,
+            };
+            emitMockPip();
+          }
+        } else {
+          for (const key of [...mockWebTabs.keys()]) {
+            if (!mockPipState.active || mockPipState.provider !== key) {
+              mockWebTabs.delete(key);
+            }
+          }
+          mockActiveWebProvider = null;
+        }
+        return null;
+      }
       case 'ai_web_mark_button_added':
         return false;
       case 'ai_web_ping_selectors':
@@ -1057,6 +1213,7 @@ mockIPC((cmd, payload) => {
       case 'ai_web_extract_last_reply':
       case 'ai_web_extract_selection':
       case 'ai_web_collect_reply_images': {
+        const provider = String(a.provider ?? 'chatgpt');
         const key = `thoughtdesk.devmock.${cmd}`;
         const stored = localStorage.getItem(key);
         if (stored) {
@@ -1066,8 +1223,60 @@ mockIPC((cmd, payload) => {
             /* ignore */
           }
         }
+        if (isBrowserTabId(provider)) {
+          const entry = mockWebTabs.get(provider);
+          const url = entry?.history[entry.index] ?? 'https://example.com';
+          const title = entry?.title ?? formatBrowserTabTitle(url);
+          if (cmd === 'ai_web_extract_selection') {
+            const selText = window.getSelection()?.toString().trim() ?? '';
+            if (selText) {
+              return {
+                provider,
+                ok: true,
+                errorCode: null,
+                markdown: selText,
+                images: [],
+                diagnostics: null,
+              };
+            }
+          } else if (cmd === 'ai_web_extract_last_reply') {
+            return {
+              provider,
+              ok: true,
+              errorCode: null,
+              markdown: `### ${title}\n\nSummary extracted from ${url}.\n\n![Page diagram](${MOCK_WEB_PNG})`,
+              images: [
+                {
+                  src: MOCK_WEB_PNG,
+                  alt: 'Page diagram',
+                  dataUrl: MOCK_WEB_PNG,
+                  mime: 'image/png',
+                  rect: { x: 0, y: 0, width: 64, height: 64 },
+                },
+              ],
+              diagnostics: null,
+            };
+          } else if (cmd === 'ai_web_collect_reply_images') {
+            return {
+              provider,
+              ok: true,
+              errorCode: null,
+              markdown: '',
+              images: [
+                {
+                  src: MOCK_WEB_PNG,
+                  alt: 'Page diagram',
+                  dataUrl: MOCK_WEB_PNG,
+                  mime: 'image/png',
+                  rect: { x: 0, y: 0, width: 64, height: 64 },
+                },
+              ],
+              diagnostics: null,
+            };
+          }
+        }
         return {
-          provider: String(a.provider ?? 'chatgpt'),
+          provider,
           ok: false,
           errorCode:
             cmd === 'ai_web_extract_selection'

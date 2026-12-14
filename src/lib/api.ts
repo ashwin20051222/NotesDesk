@@ -49,7 +49,8 @@ import type {
   WebBounds,
   WebDiag,
   WebDiagEvent,
-  WebProviderId,
+  WebPipState,
+  WebTabKey,
 } from './ai/types';
 
 export const api = {
@@ -196,14 +197,14 @@ export const api = {
   aiSecretSet: (provider: ApiProviderId, key: string) => invoke<SecretKeyStatus>('ai_secret_set', { provider, key }),
   aiSecretClear: (provider: ApiProviderId) => invoke<SecretKeyStatus>('ai_secret_clear', { provider }),
   aiWebOpen: (
-    provider: WebProviderId,
+    provider: WebTabKey,
     customUrl: string | null,
     bounds: WebBounds,
     visible = true,
     extraDomains?: string[],
   ) => invoke<void>('ai_web_open', { provider, customUrl, bounds, visible, extraDomains }),
   aiWebRetry: (
-    provider: WebProviderId,
+    provider: WebTabKey,
     customUrl: string | null,
     bounds: WebBounds,
     visible = true,
@@ -212,26 +213,33 @@ export const api = {
   aiWebSetBounds: (bounds: WebBounds) => invoke<void>('ai_web_set_bounds', { bounds }),
   aiWebHide: () => invoke<void>('ai_web_hide'),
   aiWebShow: () => invoke<void>('ai_web_show'),
-  aiWebClose: (provider?: WebProviderId) => invoke<void>('ai_web_close', { provider: provider ?? null }),
-  aiWebClearData: (provider?: WebProviderId) => invoke<void>('ai_web_clear_data', { provider: provider ?? null }),
+  aiWebClose: (provider?: WebTabKey) => invoke<void>('ai_web_close', { provider: provider ?? null }),
+  aiWebClearData: (provider?: WebTabKey) => invoke<void>('ai_web_clear_data', { provider: provider ?? null }),
+  aiWebNavigate: (provider: WebTabKey, url: string) =>
+    invoke<void>('ai_web_navigate', { provider, url }),
+  aiWebGoBack: (provider: WebTabKey) => invoke<boolean>('ai_web_go_back', { provider }),
+  aiWebGoForward: (provider: WebTabKey) => invoke<boolean>('ai_web_go_forward', { provider }),
+  aiWebSetPip: (provider: WebTabKey, enabled: boolean) =>
+    invoke<WebPipState>('ai_web_set_pip', { provider, enabled }),
+  aiWebGetPipState: () => invoke<WebPipState>('ai_web_get_pip_state'),
   aiWebEvalSelection: (script: string) => invoke<string>('ai_web_eval_selection', { script }),
   aiWebDiag: () => invoke<WebDiag>('ai_web_diag'),
   aiWebDiagEvents: () => invoke<WebDiagEvent[]>('ai_web_diag_events'),
   aiWebDiagClear: () => invoke<void>('ai_web_diag_clear'),
   aiWebSetExtraDomains: (domains: string[]) => invoke<string[]>('ai_web_set_extra_domains', { domains }),
   aiWebSetInlineConfig: (config: InlineConfig) => invoke<void>('ai_web_set_inline_config', { config }),
-  aiWebMarkButtonAdded: (provider: WebProviderId, buttonId: string) =>
+  aiWebMarkButtonAdded: (provider: WebTabKey, buttonId: string) =>
     invoke<boolean>('ai_web_mark_button_added', { provider, buttonId }),
-  aiWebPingSelectors: (provider: WebProviderId) =>
+  aiWebPingSelectors: (provider: WebTabKey) =>
     invoke<SelectorHealthReport>('ai_web_ping_selectors', { provider }),
   aiWebReload: () => invoke<void>('ai_web_reload'),
-  aiWebExtractLastReply: (provider: WebProviderId) =>
+  aiWebExtractLastReply: (provider: WebTabKey) =>
     invoke<import('./ai/types').WebExtractResponse>('ai_web_extract_last_reply', { provider }),
-  aiWebExtractSelection: (provider: WebProviderId) =>
+  aiWebExtractSelection: (provider: WebTabKey) =>
     invoke<import('./ai/types').WebExtractResponse>('ai_web_extract_selection', { provider }),
-  aiWebCollectReplyImages: (provider: WebProviderId) =>
+  aiWebCollectReplyImages: (provider: WebTabKey) =>
     invoke<import('./ai/types').WebExtractResponse>('ai_web_collect_reply_images', { provider }),
-  aiWebFillComposer: (provider: WebProviderId, text: string) =>
+  aiWebFillComposer: (provider: WebTabKey, text: string) =>
     invoke<import('./ai/types').WebFillComposerResponse>('ai_web_fill_composer', { provider, text }),
   aiReadClipboard: (wantImage = false) => invoke<ClipboardSnapshot>('ai_read_clipboard', { wantImage }),
   aiChatSend: (request: AiChatSendRequest, onEvent: (ev: AiStreamEvent) => void) => {

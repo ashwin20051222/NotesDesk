@@ -12,6 +12,13 @@
   import { prefs } from '../prefs.svelte';
   import { ui } from '../ui.svelte';
   import { aiState } from './ai.svelte';
+  import {
+    QUICK_LAUNCH_SITES,
+    formatBrowserTabTitle,
+    isBrowserTabId,
+    normalizeBrowserInput,
+    parseYouTubeVideoId,
+  } from './browserTabs';
   import EditCard from './EditCard.svelte';
   import {
     applyPlan,
@@ -42,19 +49,29 @@
     WebBounds,
     WebExtractResponse,
     WebInlineErrorEvent,
+    WebNavEvent,
     WebOpenedExternalEvent,
     WebProviderId,
     WebReplyStatus,
     WebStateEvent,
+    WebTabKey,
   } from './types';
 
   let {
-    provider,
+    tabKey,
+    kind = 'provider',
+    title = '',
     url,
+    onNavigateUrl,
+    onTitleChange,
     onRequestInsert,
   }: {
-    provider: WebProviderId;
+    tabKey: WebTabKey;
+    kind?: 'provider' | 'browser';
+    title?: string;
     url: string;
+    onNavigateUrl?: (nextUrl: string) => void;
+    onTitleChange?: (nextTitle: string) => void;
     onRequestInsert: (req: PendingInsertRequest) => void;
   } = $props();
 
@@ -64,15 +81,32 @@
     gemini: t('ai.modes.gemini'),
   };
 
+  const allowMockWeb =
+    import.meta.env.DEV && typeof location !== 'undefined' && new URLSearchParams(location.search).has('mockWeb');
+
+  const MOCK_PREVIEW_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAQklEQVR42u3NQQ0AAAgEIHXXP7Mln8BVAQ2Sye7kKBAgQIAAAQIECBAgQIAAAQIECBAgQIAAAQIECBAgQIDAfwEXhQB9x66r3AAAAABJRU5ErkJggg==';
+
   type ViewStatus = 'loading' | 'ready' | 'failed' | 'blank';
+
+  interface TabNavState {
+    url: string;
+    title: string;
+    canGoBack: boolean;
+    canGoForward: boolean;
+  }
 
   let slotEl: HTMLDivElement | undefined = $state();
   let busy = $state(false);
-  let readyProvider = $state<WebProviderId | null>(null);
+  let readyTab = $state<WebTabKey | null>(null);
   let viewStatus = $state<ViewStatus>('loading');
   let errorText = $state<string | null>(null);
   let recreatedHint = $state(false);
-  let replyStatusByProvider = $state<Record<string, WebReplyStatus>>({});
+  let replyStatusByTab = $state<Record<string, WebReplyStatus>>({});
+  let navStateByTab = $state<Record<string, TabNavState>>({});
+  let addressInput = $state('');
+  let addressFocused = $state(false);
+  let addressError = $state<string | null>(null);
   let activeWebEdit = $state<{
     plan: EditPlan;
     applied: boolean;
@@ -84,17 +118,35 @@
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
   let openSeq = 0;
-  let prevProvider: WebProviderId | null = null;
-  let openedUrlFor = new Map<WebProviderId, string>();
+  let prevTab: WebTabKey | null = null;
+  let lastSyncedTabKey: WebTabKey | null = null;
+  let openedUrlFor = new Map<WebTabKey, string>();
+
+  const currentNav = $derived(navStateByTab[tabKey] ?? null);
+  const effectiveUrl = $derived((currentNav?.url || url).trim());
+  const effectiveTitle = $derived((currentNav?.title || title).trim());
+  const canGoBack = $derived(currentNav?.canGoBack ?? false);
+  const canGoForward = $derived(currentNav?.canGoForward ?? false);
+  const isBlankStart = $derived(kind === 'browser' && effectiveUrl.length === 0);
+  const isThisTabPip = $derived(aiState.pipState.active && aiState.pipState.provider === tabKey);
+  const ytVideoId = $derived(kind === 'browser' && effectiveUrl ? parseYouTubeVideoId(effectiveUrl) : null);
 
   const slotVisible = $derived(
-    viewStatus === 'ready' && readyProvider === provider && !aiState.overlayActive,
+    viewStatus === 'ready' && readyTab === tabKey && !isBlankStart && !isThisTabPip && !aiState.overlayActive,
   );
-  const currentReplyStatus = $derived(replyStatusByProvider[provider] ?? null);
+  const currentReplyStatus = $derived(replyStatusByTab[tabKey] ?? null);
   const webTargetEntry = $derived.by(() => {
     void activeEditor.revision;
     return activeEditor.target();
   });
+
+  function labelForKey(key: WebTabKey): string {
+    if (!isBrowserTabId(key)) {
+      return PROVIDER_LABELS[key];
+    }
+    const nav = navStateByTab[key];
+    return formatBrowserTabTitle(nav?.url || (key === tabKey ? url : ''), nav?.title || (key === tabKey ? title : ''));
+  }
 
   $effect(() => {
     const hasModal = activeWebEdit !== null;
@@ -152,7 +204,7 @@
     const snapshot = snapshotNote(entry.editor, entry.pageId, activeEditor.targetTitle(entry.pageId));
     const promptText = buildWebCopyNotePrompt(snapshot);
     try {
-      const res = await api.aiWebFillComposer(provider, promptText);
+      const res = await api.aiWebFillComposer(tabKey, promptText);
       if (res.ok) {
         ui.toast(t('ai.edit.filledChatBoxToast'));
       } else {
@@ -267,7 +319,7 @@
   }
 
   function buildInlineInsertRequest(ev: InlineInsertEvent): PendingInsertRequest | null {
-    const label = PROVIDER_LABELS[ev.provider] ?? PROVIDER_LABELS[provider];
+    const label = labelForKey(ev.provider);
     const images = toInsertImageCandidates(ev.images);
 
     if (ev.kind === 'add_image') {
@@ -301,18 +353,19 @@
     }
   }
 
-  function armWatchdog(p: WebProviderId, seq: number) {
+  function armWatchdog(p: WebTabKey, seq: number) {
     clearWatchdog();
     watchdogTimer = setTimeout(() => {
       void runBlankWatchdog(p, seq);
     }, 10_000);
   }
 
-  async function runBlankWatchdog(p: WebProviderId, seq: number) {
-    if (seq !== openSeq || provider !== p || viewStatus === 'failed') return;
+  async function runBlankWatchdog(p: WebTabKey, seq: number) {
+    if (seq !== openSeq || tabKey !== p || viewStatus === 'failed') return;
+    const label = labelForKey(p);
     if (viewStatus === 'loading') {
       viewStatus = 'blank';
-      errorText = t('ai.web.blankTimeoutDesc', { provider: PROVIDER_LABELS[p] });
+      errorText = t('ai.web.blankTimeoutDesc', { provider: label });
       return;
     }
     if (viewStatus !== 'ready') return;
@@ -320,7 +373,7 @@
     if (!isDesktop()) {
       if (new URLSearchParams(location.search).has('mockWebBlank')) {
         viewStatus = 'blank';
-        errorText = t('ai.web.blankTimeoutDesc', { provider: PROVIDER_LABELS[p] });
+        errorText = t('ai.web.blankTimeoutDesc', { provider: label });
       }
       return;
     }
@@ -332,15 +385,15 @@
           if (!b) return 'empty';
           const txt = (b.innerText || '').trim();
           if (txt.length > 0) return 'ok';
-          const uiEl = b.querySelector('input,button,iframe,form,svg,img,textarea,canvas,a');
+          const uiEl = b.querySelector('input,button,iframe,form,svg,img,textarea,canvas,a,video');
           return uiEl ? 'ok' : 'empty';
         })()`,
       );
-      if (seq !== openSeq || provider !== p || viewStatus !== 'ready') return;
+      if (seq !== openSeq || tabKey !== p || viewStatus !== 'ready') return;
       const verdict = raw.replace(/^"|"$/g, '').trim();
       if (verdict === 'empty') {
         viewStatus = 'blank';
-        errorText = t('ai.web.blankTimeoutDesc', { provider: PROVIDER_LABELS[p] });
+        errorText = t('ai.web.blankTimeoutDesc', { provider: label });
       }
     } catch {
       /* Ignore eval errors if view is mid-navigation or closed. */
@@ -348,14 +401,15 @@
   }
 
   function applyStateEvent(ev: WebStateEvent) {
-    if (ev.provider !== provider) return;
+    if (ev.provider !== tabKey) return;
     if (ev.status === 'loading') {
       viewStatus = 'loading';
       recreatedHint = ev.recreated;
       if (ev.recreated) errorText = ev.error;
       else errorText = null;
     } else if (ev.status === 'ready') {
-      readyProvider = provider;
+      clearWatchdog();
+      readyTab = tabKey;
       viewStatus = 'ready';
       errorText = null;
       recreatedHint = false;
@@ -366,6 +420,34 @@
       viewStatus = 'failed';
       errorText = ev.error ?? t('ai.web.loadFailedDefault');
       recreatedHint = false;
+    }
+  }
+
+  function applyNavEvent(ev: WebNavEvent) {
+    if (ev.url) {
+      openedUrlFor.set(ev.provider, ev.url);
+    }
+    navStateByTab = {
+      ...navStateByTab,
+      [ev.provider]: {
+        url: ev.url,
+        title: ev.title,
+        canGoBack: ev.canGoBack,
+        canGoForward: ev.canGoForward,
+      },
+    };
+    if (ev.provider !== tabKey) return;
+    if (!addressFocused && ev.url) {
+      addressInput = ev.url;
+    }
+    if (kind === 'browser') {
+      if (ev.url && ev.url !== url) {
+        onNavigateUrl?.(ev.url);
+      }
+      const formattedTitle = formatBrowserTabTitle(ev.url || url, ev.title);
+      if (formattedTitle && formattedTitle !== title) {
+        onTitleChange?.(formattedTitle);
+      }
     }
   }
 
@@ -392,16 +474,15 @@
     });
   }
 
-  async function syncProviderOpen(p: WebProviderId, targetUrl: string, forceReload = false) {
+  async function syncTabOpen(p: WebTabKey, targetUrl: string, forceReload = false) {
     const seq = ++openSeq;
-    const prev = prevProvider;
-    prevProvider = p;
+    const prev = prevTab;
+    prevTab = p;
 
-    viewStatus = 'loading';
-    errorText = null;
-    recreatedHint = false;
+    const isBrowser = isBrowserTabId(p);
+    const prevIsPip = Boolean(prev && aiState.pipState.active && aiState.pipState.provider === prev);
 
-    if (prev && prev !== p && !prefs.aiKeepWebSessions) {
+    if (prev && prev !== p && !prefs.aiKeepWebSessions && !prevIsPip) {
       openedUrlFor.delete(prev);
       const nextSet = new Set(aiState.loadedWebProviders);
       nextSet.delete(prev);
@@ -409,10 +490,48 @@
       await api.aiWebClose(prev).catch(() => {});
     }
 
-    if (forceReload || (openedUrlFor.has(p) && openedUrlFor.get(p) !== targetUrl)) {
+    if (isBrowser && !targetUrl.trim()) {
+      clearWatchdog();
+      viewStatus = 'ready';
+      readyTab = null;
+      errorText = null;
+      recreatedHint = false;
+      void api.aiWebHide().catch(() => {});
+      return;
+    }
+
+    const thisIsPip = aiState.pipState.active && aiState.pipState.provider === p;
+    if (thisIsPip && !forceReload) {
+      clearWatchdog();
+      openedUrlFor.set(p, targetUrl);
+      readyTab = p;
+      viewStatus = 'ready';
+      errorText = null;
+      recreatedHint = false;
+      void api.aiWebHide().catch(() => {});
+      return;
+    }
+
+    if (!isBrowser && (forceReload || (openedUrlFor.has(p) && openedUrlFor.get(p) !== targetUrl))) {
       openedUrlFor.delete(p);
       await api.aiWebClose(p).catch(() => {});
+    } else if (isBrowser && forceReload) {
+      openedUrlFor.delete(p);
+      await api.aiWebClose(p).catch(() => {});
+    } else if (isBrowser && !forceReload && prev === p && openedUrlFor.has(p)) {
+      clearWatchdog();
+      readyTab = p;
+      viewStatus = 'ready';
+      errorText = null;
+      recreatedHint = false;
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => scheduleBoundsSync(), 180);
+      return;
     }
+
+    viewStatus = 'loading';
+    errorText = null;
+    recreatedHint = false;
 
     // Allow Svelte layout to paint slotEl before reading getBoundingClientRect()
     await new Promise((r) => requestAnimationFrame(r));
@@ -435,7 +554,7 @@
       const nextSet = new Set(aiState.loadedWebProviders);
       nextSet.add(p);
       aiState.loadedWebProviders = nextSet;
-      readyProvider = p;
+      readyTab = p;
       clearTimeout(settleTimer);
       settleTimer = setTimeout(() => scheduleBoundsSync(), 240);
 
@@ -450,10 +569,8 @@
             error: 'Mock connection refused',
             recreated: false,
           });
-        } else if (mockState === 'ready' || !mockState) {
-          if (mockState === 'ready') {
-            applyStateEvent({ provider: p, status: 'ready', url: targetUrl, error: null, recreated: false });
-          }
+        } else if (mockState === 'ready' || (isBrowser && !params.has('mockWebBlank'))) {
+          applyStateEvent({ provider: p, status: 'ready', url: targetUrl, error: null, recreated: false });
         }
       }
     } catch (e) {
@@ -462,6 +579,102 @@
         viewStatus = 'failed';
         errorText = e instanceof Error ? e.message : String(e);
       }
+    }
+  }
+
+  async function navigateToInput(rawInput: string) {
+    const res = normalizeBrowserInput(rawInput);
+    if (!res.ok) {
+      if (res.error === 'blocked_scheme') {
+        addressError = t('ai.browser.blockedScheme');
+        ui.toast(t('ai.browser.blockedScheme'));
+      }
+      return;
+    }
+
+    addressError = null;
+    addressInput = res.url;
+    const computedTitle = formatBrowserTabTitle(res.url);
+    navStateByTab = {
+      ...navStateByTab,
+      [tabKey]: {
+        url: res.url,
+        title: computedTitle,
+        canGoBack: openedUrlFor.has(tabKey),
+        canGoForward: false,
+      },
+    };
+    onNavigateUrl?.(res.url);
+    onTitleChange?.(computedTitle);
+
+    if (openedUrlFor.has(tabKey)) {
+      try {
+        if (!isThisTabPip) {
+          viewStatus = 'loading';
+          armWatchdog(tabKey, ++openSeq);
+        }
+        await api.aiWebNavigate(tabKey, res.url);
+        openedUrlFor.set(tabKey, res.url);
+        if (!isDesktop() && allowMockWeb) {
+          const params = new URLSearchParams(location.search);
+          if (!params.has('mockWebBlank') && params.get('mockWebState') !== 'failed') {
+            applyStateEvent({ provider: tabKey, status: 'ready', url: res.url, error: null, recreated: false });
+          }
+        }
+      } catch (e) {
+        clearWatchdog();
+        viewStatus = 'failed';
+        errorText = e instanceof Error ? e.message : String(e);
+      }
+    } else {
+      await syncTabOpen(tabKey, res.url);
+    }
+  }
+
+  function handleAddressSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    void navigateToInput(addressInput);
+  }
+
+  function handleAddressPaste(e: ClipboardEvent) {
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    if (!pasted.trim()) return;
+    const res = normalizeBrowserInput(pasted);
+    if (!res.ok) {
+      if (res.error === 'blocked_scheme') {
+        e.preventDefault();
+        addressError = t('ai.browser.blockedScheme');
+        ui.toast(t('ai.browser.blockedScheme'));
+      }
+      return;
+    }
+    if (res.kind === 'url') {
+      e.preventDefault();
+      void navigateToInput(pasted);
+    }
+  }
+
+  async function goBack() {
+    if (!canGoBack) return;
+    await api.aiWebGoBack(tabKey).catch(() => false);
+  }
+
+  async function goForward() {
+    if (!canGoForward) return;
+    await api.aiWebGoForward(tabKey).catch(() => false);
+  }
+
+  async function togglePip() {
+    if (kind === 'browser' && isBlankStart && !isThisTabPip) return;
+    const nextEnabled = !isThisTabPip;
+    try {
+      const st = await api.aiWebSetPip(tabKey, nextEnabled);
+      aiState.setPipState(st);
+      if (!nextEnabled) {
+        setTimeout(() => scheduleBoundsSync(), 60);
+      }
+    } catch (e) {
+      ui.error(e);
     }
   }
 
@@ -475,16 +688,22 @@
       const detail = (e as CustomEvent<WebStateEvent>).detail;
       if (detail) applyStateEvent(detail);
     };
+    const onMockNav = (e: Event) => {
+      const detail = (e as CustomEvent<WebNavEvent>).detail;
+      if (detail) applyNavEvent(detail);
+    };
     const onMockInline = (e: Event) => {
       const detail = (e as CustomEvent<InlineInsertEvent>).detail;
-      if (!detail || detail.provider !== provider) return;
+      if (!detail || detail.provider !== tabKey) return;
       const req = buildInlineInsertRequest(detail);
       if (req) onRequestInsert(req);
     };
     window.addEventListener('td:mock-web-state', onMockState);
+    window.addEventListener('td:mock-web-nav', onMockNav);
     window.addEventListener('td:mock-web-inline-insert', onMockInline);
 
     let unlistenState: (() => void) | undefined;
+    let unlistenNav: (() => void) | undefined;
     let unlistenExternal: (() => void) | undefined;
     let unlistenCleared: (() => void) | undefined;
     let unlistenInlineInsert: (() => void) | undefined;
@@ -496,11 +715,11 @@
     const onMockReplyStatus = (e: Event) => {
       const detail = (e as CustomEvent<WebReplyStatus>).detail;
       if (!detail || !detail.provider) return;
-      replyStatusByProvider = { ...replyStatusByProvider, [detail.provider]: detail };
+      replyStatusByTab = { ...replyStatusByTab, [detail.provider]: detail };
     };
     const onMockApplyEdit = (e: Event) => {
       const detail = (e as CustomEvent<WebApplyEditEvent>).detail;
-      if (!detail || detail.provider !== provider) return;
+      if (!detail || detail.provider !== tabKey) return;
       openWebEditReview(detail.raw);
     };
     window.addEventListener('td:mock-web-reply-status', onMockReplyStatus);
@@ -511,24 +730,27 @@
         const u1 = await listen<WebStateEvent>('td-ai-web-state', (ev) => applyStateEvent(ev.payload)).catch(
           () => undefined,
         );
+        const uNav = await listen<WebNavEvent>('td-ai-web-nav', (ev) => {
+          if (ev.payload) applyNavEvent(ev.payload);
+        }).catch(() => undefined);
         const u2 = await listen<WebOpenedExternalEvent>('td-ai-web-opened-external', (ev) => {
           ui.toast(t('ai.web.openedExternalToast', { host: ev.payload.host }));
         }).catch(() => undefined);
         const u3 = await listen<{ provider: string | null }>('td-ai-web-cleared', (ev) => {
           const target = ev.payload?.provider;
-          if (!target || target === provider) {
-            openedUrlFor.delete(provider);
-            readyProvider = null;
-            void syncProviderOpen(provider, url, true);
+          if (!target || target === tabKey) {
+            openedUrlFor.delete(tabKey);
+            readyTab = null;
+            void syncTabOpen(tabKey, effectiveUrl || url, true);
           }
         }).catch(() => undefined);
         const u4 = await listen<InlineInsertEvent>('td-ai-web-inline-insert', (ev) => {
-          if (!ev.payload || ev.payload.provider !== provider) return;
+          if (!ev.payload || ev.payload.provider !== tabKey) return;
           const req = buildInlineInsertRequest(ev.payload);
           if (req) onRequestInsert(req);
         }).catch(() => undefined);
         const u5 = await listen<WebInlineErrorEvent>('td-ai-web-inline-error', (ev) => {
-          if (!ev.payload || ev.payload.provider !== provider) return;
+          if (!ev.payload || ev.payload.provider !== tabKey) return;
           ui.toast(ev.payload.message || t('ai.web.inlineErrorFallback'), {
             label: t('ai.web.showDiagnostics'),
             run: () => aiState.openDiagnostics(),
@@ -536,14 +758,15 @@
         }).catch(() => undefined);
         const u6 = await listen<WebReplyStatus>('td-ai-web-reply-status', (ev) => {
           if (!ev.payload?.provider) return;
-          replyStatusByProvider = { ...replyStatusByProvider, [ev.payload.provider]: ev.payload };
+          replyStatusByTab = { ...replyStatusByTab, [ev.payload.provider]: ev.payload };
         }).catch(() => undefined);
         const u7 = await listen<WebApplyEditEvent>('td-ai-web-apply-edit', (ev) => {
-          if (!ev.payload || ev.payload.provider !== provider) return;
+          if (!ev.payload || ev.payload.provider !== tabKey) return;
           openWebEditReview(ev.payload.raw);
         }).catch(() => undefined);
         if (disposed) {
           u1?.();
+          uNav?.();
           u2?.();
           u3?.();
           u4?.();
@@ -553,6 +776,7 @@
           return;
         }
         unlistenState = u1;
+        unlistenNav = uNav;
         unlistenExternal = u2;
         unlistenCleared = u3;
         unlistenInlineInsert = u4;
@@ -571,10 +795,12 @@
       ro.disconnect();
       window.removeEventListener('resize', onWinResize);
       window.removeEventListener('td:mock-web-state', onMockState);
+      window.removeEventListener('td:mock-web-nav', onMockNav);
       window.removeEventListener('td:mock-web-inline-insert', onMockInline);
       window.removeEventListener('td:mock-web-reply-status', onMockReplyStatus);
       window.removeEventListener('td:mock-web-apply-edit', onMockApplyEdit);
       unlistenState?.();
+      unlistenNav?.();
       unlistenExternal?.();
       unlistenCleared?.();
       unlistenInlineInsert?.();
@@ -584,15 +810,30 @@
     };
   });
 
+  // Key opening strictly on tabKey so in-place navigation and PiP never close/recreate the live view.
   $effect(() => {
-    const p = provider;
-    const u = url;
+    const p = tabKey;
     untrack(() => {
-      void syncProviderOpen(p, u);
+      if (lastSyncedTabKey === p) return;
+      lastSyncedTabKey = p;
+      const initial = (navStateByTab[p]?.url || url).trim();
+      addressInput = initial;
+      addressError = null;
+      void syncTabOpen(p, initial);
     });
   });
 
-  // Hide/show child native webview whenever an overlay, modal, loading/failure card, or drag occurs.
+  // For fixed providers, if the Settings custom URL changes while active, apply it.
+  $effect(() => {
+    const u = url;
+    untrack(() => {
+      if (kind === 'provider' && openedUrlFor.has(tabKey) && openedUrlFor.get(tabKey) !== u) {
+        void syncTabOpen(tabKey, u);
+      }
+    });
+  });
+
+  // Hide/show child native webview whenever an overlay, modal, loading/failure card, blank start, or PiP occurs.
   $effect(() => {
     const visible = slotVisible;
     untrack(() => {
@@ -639,8 +880,8 @@
     onRequestInsert({
       mode: md ? 'markdown' : 'image',
       markdown: res.markdown,
-      sourceLabel: PROVIDER_LABELS[provider],
-      sourceProvider: provider,
+      sourceLabel: labelForKey(tabKey),
+      sourceProvider: tabKey,
       images,
     });
     return true;
@@ -650,7 +891,7 @@
     if (busy) return;
     busy = true;
     try {
-      const res = await api.aiWebExtractSelection(provider);
+      const res = await api.aiWebExtractSelection(tabKey);
       if (openExtractResponse(res)) return;
       if (res.errorCode === 'isolated_world_unsupported') {
         const raw = await api.aiWebEvalSelection(extractSelectionScript());
@@ -658,7 +899,7 @@
         const md = evalRes.html ? htmlToMarkdownWithMath(evalRes.html) : (evalRes.text ?? '');
         const req = evalRes.ok ? buildWebInsertRequest(evalRes.html ?? '', md) : null;
         if (req) {
-          req.sourceLabel = PROVIDER_LABELS[provider];
+          req.sourceLabel = labelForKey(tabKey);
           onRequestInsert(req);
           return;
         }
@@ -675,15 +916,15 @@
     if (busy) return;
     busy = true;
     try {
-      const res = await api.aiWebExtractLastReply(provider);
+      const res = await api.aiWebExtractLastReply(tabKey);
       if (openExtractResponse(res)) return;
       if (res.errorCode === 'isolated_world_unsupported') {
-        const raw = await api.aiWebEvalSelection(extractLastReplyScript(provider));
+        const raw = await api.aiWebEvalSelection(extractLastReplyScript(tabKey));
         const evalRes = parseWebEvalResult(raw);
         const md = evalRes.html ? htmlToMarkdownWithMath(evalRes.html) : (evalRes.text ?? '');
         const req = evalRes.ok ? buildWebInsertRequest(evalRes.html ?? '', md) : null;
         if (req) {
-          req.sourceLabel = PROVIDER_LABELS[provider];
+          req.sourceLabel = labelForKey(tabKey);
           onRequestInsert(req);
           return;
         }
@@ -700,15 +941,15 @@
     if (busy) return;
     busy = true;
     try {
-      const res = await api.aiWebCollectReplyImages(provider);
+      const res = await api.aiWebCollectReplyImages(tabKey);
       if (res.ok && res.images.length > 0) {
         const candidates = toInsertImageCandidates(res.images);
         if (candidates.length > 0) {
           onRequestInsert({
             mode: 'image',
             markdown: '',
-            sourceLabel: PROVIDER_LABELS[provider],
-            sourceProvider: provider,
+            sourceLabel: labelForKey(tabKey),
+            sourceProvider: tabKey,
             images: candidates,
           });
           return;
@@ -722,7 +963,7 @@
       const snap = await readClipboardSnapshot(true);
       const req = buildClipboardImageRequest(snap);
       if (req) {
-        req.sourceLabel = PROVIDER_LABELS[provider];
+        req.sourceLabel = labelForKey(tabKey);
         onRequestInsert(req);
         return;
       }
@@ -748,7 +989,7 @@
         ui.toast(t('ai.web.noClipboardText'));
         return;
       }
-      req.sourceLabel = PROVIDER_LABELS[provider];
+      req.sourceLabel = labelForKey(tabKey);
       onRequestInsert(req);
     } catch (e) {
       ui.error(e);
@@ -758,11 +999,15 @@
   }
 
   async function reloadPage() {
+    if (kind === 'browser' && isBlankStart) return;
     try {
       viewStatus = 'loading';
       errorText = null;
-      armWatchdog(provider, ++openSeq);
+      armWatchdog(tabKey, ++openSeq);
       await api.aiWebReload();
+      if (!isDesktop() && allowMockWeb && kind === 'browser') {
+        applyStateEvent({ provider: tabKey, status: 'ready', url: effectiveUrl, error: null, recreated: false });
+      }
     } catch (e) {
       clearWatchdog();
       viewStatus = 'failed';
@@ -771,13 +1016,14 @@
   }
 
   async function retryPage() {
-    await syncProviderOpen(provider, url, true);
+    await syncTabOpen(tabKey, effectiveUrl || url, true);
   }
 
   async function openExternal() {
     try {
       const diag = await api.aiWebDiag().catch(() => null);
-      const target = diag?.activeProvider === provider && diag.currentUrl ? diag.currentUrl : url;
+      const target = diag?.activeProvider === tabKey && diag.currentUrl ? diag.currentUrl : effectiveUrl || url;
+      if (!target) return;
       await openUrl(target);
     } catch (e) {
       ui.error(e);
@@ -785,7 +1031,8 @@
   }
 
   async function clearSession() {
-    const label = PROVIDER_LABELS[provider];
+    if (kind !== 'provider') return;
+    const label = labelForKey(tabKey);
     const ok = await ui.confirm({
       title: t('ai.web.clearConfirmTitle', { provider: label }),
       message: t('ai.web.clearConfirmBody', { provider: label }),
@@ -794,11 +1041,11 @@
     });
     if (!ok) return;
     try {
-      readyProvider = null;
-      openedUrlFor.delete(provider);
-      await api.aiWebClearData(provider);
+      readyTab = null;
+      openedUrlFor.delete(tabKey);
+      await api.aiWebClearData(tabKey);
       ui.toast(t('ai.web.sessionCleared', { provider: label }));
-      await syncProviderOpen(provider, url, true);
+      await syncTabOpen(tabKey, url, true);
     } catch (e) {
       ui.error(e);
     }
@@ -806,15 +1053,108 @@
 </script>
 
 <div class="web-pane">
+  {#if kind === 'browser'}
+    <div class="browser-bar">
+      <div class="browser-nav-btns">
+        <button
+          class="icon-btn"
+          type="button"
+          disabled={!canGoBack}
+          data-tip={t('ai.browser.back')}
+          aria-label={t('ai.browser.back')}
+          onclick={() => void goBack()}
+        >
+          <Icon name="chevron-left" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          disabled={!canGoForward}
+          data-tip={t('ai.browser.forward')}
+          aria-label={t('ai.browser.forward')}
+          onclick={() => void goForward()}
+        >
+          <Icon name="chevron-right" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          disabled={isBlankStart}
+          data-tip={t('ai.web.reload')}
+          aria-label={t('ai.web.reload')}
+          onclick={() => void reloadPage()}
+        >
+          <Icon name="restore" size={14} />
+        </button>
+      </div>
+
+      <form class="browser-address-form" onsubmit={handleAddressSubmit}>
+        <input
+          class="browser-url-input"
+          class:invalid={Boolean(addressError)}
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label={t('ai.browser.addressLabel')}
+          placeholder={t('ai.browser.addressPlaceholder')}
+          bind:value={addressInput}
+          onfocus={() => (addressFocused = true)}
+          onblur={() => (addressFocused = false)}
+          onpaste={handleAddressPaste}
+        />
+      </form>
+
+      <div class="browser-right-btns">
+        <button
+          class="icon-btn pip-toggle-btn"
+          class:active={isThisTabPip}
+          type="button"
+          disabled={isBlankStart && !isThisTabPip}
+          aria-pressed={isThisTabPip}
+          data-tip={isThisTabPip ? t('ai.pip.returnToPanel') : t('ai.pip.popOut')}
+          aria-label={isThisTabPip ? t('ai.pip.returnToPanel') : t('ai.pip.popOut')}
+          onclick={() => void togglePip()}
+        >
+          <Icon name="pip" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          disabled={isBlankStart}
+          data-tip={t('ai.web.openExternal')}
+          aria-label={t('ai.web.openExternal')}
+          onclick={() => void openExternal()}
+        >
+          <Icon name="arrow-up-right" size={14} />
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <div class="web-toolbar">
     <div class="web-insert-btns">
-      <button class="btn small primary" type="button" disabled={busy} onclick={() => void addSelection()}>
+      <button
+        class="btn small primary"
+        type="button"
+        disabled={busy || (kind === 'browser' && isBlankStart)}
+        onclick={() => void addSelection()}
+      >
         {t('ai.web.addSelection')}
       </button>
-      <button class="btn small raised" type="button" disabled={busy} onclick={() => void addLastReply()}>
-        {t('ai.web.addLastReply')}
+      <button
+        class="btn small raised"
+        type="button"
+        disabled={busy || (kind === 'browser' && isBlankStart)}
+        onclick={() => void addLastReply()}
+      >
+        {kind === 'browser' ? t('ai.browser.addPage') : t('ai.web.addLastReply')}
       </button>
-      <button class="btn small raised" type="button" disabled={busy} onclick={() => void addClipboardImage()}>
+      <button
+        class="btn small raised"
+        type="button"
+        disabled={busy || (kind === 'browser' && isBlankStart)}
+        onclick={() => void addClipboardImage()}
+      >
         <Icon name="image" size={12} />
         {t('ai.web.addImageClipboard')}
         {#if (currentReplyStatus?.lastReplyImageCount ?? 0) > 0}
@@ -825,63 +1165,111 @@
         <Icon name="clipboard" size={12} />
         {t('ai.web.pasteClipboard')}
       </button>
-      <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void copyNoteForAi()}>
-        <Icon name="copy" size={12} />
-        {t('ai.edit.copyNoteBtn')}
-      </button>
-      {#if prefs.aiEditAllowWebFillComposer}
-        <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void fillChatBox()}>
-          <Icon name="sparkle" size={12} />
-          {t('ai.edit.fillChatBoxBtn')}
+      {#if kind === 'provider'}
+        <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void copyNoteForAi()}>
+          <Icon name="copy" size={12} />
+          {t('ai.edit.copyNoteBtn')}
+        </button>
+        {#if prefs.aiEditAllowWebFillComposer}
+          <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void fillChatBox()}>
+            <Icon name="sparkle" size={12} />
+            {t('ai.edit.fillChatBoxBtn')}
+          </button>
+        {/if}
+        <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void pasteEditFromClipboard()}>
+          <Icon name="check" size={12} />
+          {t('ai.edit.pasteEditBtn')}
         </button>
       {/if}
-      <button class="btn small raised" type="button" disabled={busy || !webTargetEntry} onclick={() => void pasteEditFromClipboard()}>
-        <Icon name="check" size={12} />
-        {t('ai.edit.pasteEditBtn')}
-      </button>
     </div>
 
-    <div class="web-utility-btns">
-      <button
-        class="icon-btn"
-        type="button"
-        data-tip={t('ai.web.reload')}
-        aria-label={t('ai.web.reload')}
-        onclick={() => void reloadPage()}
-      >
-        <Icon name="restore" size={14} />
-      </button>
-      <button
-        class="icon-btn"
-        type="button"
-        data-tip={t('ai.web.openExternal')}
-        aria-label={t('ai.web.openExternal')}
-        onclick={() => void openExternal()}
-      >
-        <Icon name="arrow-up-right" size={14} />
-      </button>
-      <button
-        class="icon-btn"
-        type="button"
-        data-tip={t('ai.web.clearSession')}
-        aria-label={t('ai.web.clearSession')}
-        onclick={() => void clearSession()}
-      >
-        <Icon name="trash" size={14} />
-      </button>
+    {#if kind === 'provider'}
+      <div class="web-utility-btns">
+        <button
+          class="icon-btn pip-toggle-btn"
+          class:active={isThisTabPip}
+          type="button"
+          disabled={viewStatus !== 'ready' && !isThisTabPip}
+          aria-pressed={isThisTabPip}
+          data-tip={isThisTabPip ? t('ai.pip.returnToPanel') : t('ai.pip.popOut')}
+          aria-label={isThisTabPip ? t('ai.pip.returnToPanel') : t('ai.pip.popOut')}
+          onclick={() => void togglePip()}
+        >
+          <Icon name="pip" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          data-tip={t('ai.web.reload')}
+          aria-label={t('ai.web.reload')}
+          onclick={() => void reloadPage()}
+        >
+          <Icon name="restore" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          data-tip={t('ai.web.openExternal')}
+          aria-label={t('ai.web.openExternal')}
+          onclick={() => void openExternal()}
+        >
+          <Icon name="arrow-up-right" size={14} />
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
+          data-tip={t('ai.web.clearSession')}
+          aria-label={t('ai.web.clearSession')}
+          onclick={() => void clearSession()}
+        >
+          <Icon name="trash" size={14} />
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if kind === 'provider'}
+    <div class="web-notice">
+      <span>{t('ai.web.privacyNotice')}</span>
+      <span class="caveat">{t('ai.web.loginCaveat')}</span>
     </div>
-  </div>
+  {/if}
 
-  <div class="web-notice">
-    <span>{t('ai.web.privacyNotice')}</span>
-    <span class="caveat">{t('ai.web.loginCaveat')}</span>
-  </div>
-
-  <div class="web-slot" bind:this={slotEl} data-provider={provider}>
-    {#if viewStatus === 'loading' || readyProvider !== provider}
+  <div class="web-slot" bind:this={slotEl} data-provider={tabKey}>
+    {#if isBlankStart}
+      <div class="browser-start-page">
+        <div class="start-head">
+          <Icon name="globe" size={22} />
+          <h3>{t('ai.browser.startTitle')}</h3>
+          <p>{t('ai.browser.startSubtitle')}</p>
+        </div>
+        <div class="quick-launch-grid">
+          {#each QUICK_LAUNCH_SITES as site (site.id)}
+            <button
+              type="button"
+              class="quick-chip"
+              data-quick-site={site.id}
+              onclick={() => void navigateToInput(site.url)}
+            >
+              <span class="quick-label">{site.label}</span>
+              <span class="quick-sub">{site.subtitle}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {:else if isThisTabPip}
+      <div class="slot-state pip-placeholder" data-testid="pip-docked-placeholder" role="status">
+        <Icon name="pip" size={22} />
+        <p class="state-title">{t('ai.pip.floatingTitle')}</p>
+        <p class="state-sub">{effectiveTitle || effectiveUrl}</p>
+        <button class="btn small primary" type="button" onclick={() => void togglePip()}>
+          {t('ai.pip.returnToPanel')}
+        </button>
+      </div>
+    {:else if viewStatus === 'loading' || readyTab !== tabKey}
       <div class="slot-state" role="status" aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
-        <span class="state-title">{t('ai.web.loading', { provider: PROVIDER_LABELS[provider] })}</span>
+        <span class="state-title">{t('ai.web.loading', { provider: labelForKey(tabKey) })}</span>
         {#if recreatedHint}
           <span class="state-sub">{t('ai.web.recreatedNotice')}</span>
         {/if}
@@ -891,8 +1279,8 @@
         <Icon name="info" size={20} />
         <p class="state-title">
           {viewStatus === 'failed'
-            ? t('ai.web.failedTitle', { provider: PROVIDER_LABELS[provider] })
-            : t('ai.web.blankTitle', { provider: PROVIDER_LABELS[provider] })}
+            ? t('ai.web.failedTitle', { provider: labelForKey(tabKey) })
+            : t('ai.web.blankTitle', { provider: labelForKey(tabKey) })}
         </p>
         {#if errorText}
           <p class="state-sub">{errorText}</p>
@@ -911,6 +1299,31 @@
             {t('ai.web.showDiagnostics')}
           </button>
         </div>
+      </div>
+    {:else if !isDesktop() && allowMockWeb && kind === 'browser'}
+      <div class="mock-browser-page" data-testid="mock-browser-page" data-url={effectiveUrl}>
+        {#if ytVideoId}
+          <div class="mock-yt-card" data-yt-id={ytVideoId}>
+            <div class="mock-yt-video">
+              <div class="mock-yt-pill">YouTube · {ytVideoId}</div>
+              <div class="mock-yt-play">▶</div>
+            </div>
+            <h2 class="mock-page-heading">{effectiveTitle || 'Systems Lecture — Memory & Virtualization'}</h2>
+            <p class="mock-page-text">
+              Key lecture concepts: virtual address translation, page tables, TLB caching, and interrupt handling.
+            </p>
+            <img class="mock-page-img" src={MOCK_PREVIEW_PNG} alt="Video thumbnail diagram" width="64" height="64" />
+          </div>
+        {:else}
+          <article class="mock-article">
+            <div class="mock-url-pill">{effectiveUrl}</div>
+            <h2 class="mock-page-heading">{effectiveTitle || formatBrowserTabTitle(effectiveUrl)}</h2>
+            <p class="mock-page-text">
+              POSIX defines a standard operating system interface and environment, including a command interpreter and common utility programs.
+            </p>
+            <img class="mock-page-img" src={MOCK_PREVIEW_PNG} alt="Reference diagram" width="64" height="64" />
+          </article>
+        {/if}
       </div>
     {/if}
 
@@ -938,6 +1351,49 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+  .browser-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--bg-sidebar);
+  }
+  .browser-nav-btns,
+  .browser-right-btns {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .browser-address-form {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+  }
+  .browser-url-input {
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hairline);
+    background: var(--bg);
+    color: var(--text);
+    font-size: var(--fs-caption);
+  }
+  .browser-url-input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .browser-url-input.invalid {
+    border-color: var(--danger, #e5484d);
+  }
+  .pip-toggle-btn.active {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .web-toolbar {
     flex: none;
@@ -998,6 +1454,135 @@
     min-height: 0;
     position: relative;
     background: var(--bg);
+    overflow: auto;
+  }
+  .browser-start-page {
+    padding: 24px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    text-align: center;
+  }
+  .start-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+  }
+  .start-head h3 {
+    margin: 0;
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
+  .start-head p {
+    margin: 0;
+    max-width: 260px;
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    line-height: 1.4;
+  }
+  .quick-launch-grid {
+    width: 100%;
+    max-width: 300px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .quick-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hairline);
+    background: var(--bg-sidebar);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  }
+  .quick-chip:hover {
+    background: var(--fill-2);
+    border-color: var(--accent);
+  }
+  .quick-label {
+    font-size: var(--fs-footnote);
+    font-weight: var(--fw-550);
+  }
+  .quick-sub {
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .mock-browser-page {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    user-select: text;
+  }
+  .mock-yt-card,
+  .mock-article {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mock-yt-video {
+    height: 148px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #271721 0%, #11131a 100%);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    position: relative;
+  }
+  .mock-yt-pill,
+  .mock-url-pill {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: var(--fill-2);
+    color: var(--text-2);
+  }
+  .mock-yt-pill {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background: rgba(255, 59, 48, 0.25);
+    color: #ffd6d2;
+  }
+  .mock-yt-play {
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+  .mock-page-heading {
+    margin: 0;
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
+  .mock-page-text {
+    margin: 0;
+    font-size: var(--fs-footnote);
+    color: var(--text-2);
+    line-height: 1.5;
+  }
+  .mock-page-img {
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    object-fit: cover;
   }
   .slot-state {
     position: absolute;

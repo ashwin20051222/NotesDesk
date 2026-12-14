@@ -892,6 +892,57 @@ pub fn ai_web_reload(
 }
 
 #[tauri::command]
+pub fn ai_web_navigate(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    url: String,
+) -> Result<()> {
+    crate::ai::web::navigate(&app, &state, &provider, &url).map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_go_back(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<bool> {
+    crate::ai::web::go_back(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_go_forward(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+) -> Result<bool> {
+    crate::ai::web::go_forward(&app, &state, &provider)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub async fn ai_web_set_pip(
+    app: AppHandle<tauri::Wry>,
+    state: State<'_, crate::ai::web::WebPanelState>,
+    provider: String,
+    enabled: bool,
+) -> Result<crate::ai::web::WebPipState> {
+    crate::ai::web::set_pip(&app, &state, &provider, enabled)
+        .await
+        .map_err(Error)
+}
+
+#[tauri::command]
+pub fn ai_web_get_pip_state(
+    state: State<'_, crate::ai::web::WebPanelState>,
+) -> Result<crate::ai::web::WebPipState> {
+    crate::ai::web::get_pip_state(&state).map_err(Error)
+}
+
+#[tauri::command]
 pub async fn ai_web_extract_last_reply(
     app: AppHandle<tauri::Wry>,
     state: State<'_, crate::ai::web::WebPanelState>,

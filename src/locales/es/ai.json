@@ -1,2 +1,25 @@
-{}
-
+{
+  "browser": {
+    "newTab": "Nueva pestaña del navegador",
+    "closeTab": "Cerrar {title}",
+    "maxTabsNotice": "Puedes abrir hasta {max} pestañas del navegador a la vez.",
+    "back": "Atrás",
+    "forward": "Adelante",
+    "addressLabel": "URL del sitio o búsqueda",
+    "addressPlaceholder": "Escribe una URL o busca en DuckDuckGo…",
+    "blockedScheme": "Esquema de URL bloqueado. Solo se permiten https:// y localhost http://.",
+    "addPage": "Añadir página",
+    "startTitle": "Navegador de estudio",
+    "startSubtitle": "Pega una URL o búsqueda arriba, o abre un sitio de estudio abajo."
+  },
+  "pip": {
+    "popOut": "Imagen en imagen",
+    "returnToPanel": "Volver al panel",
+    "floatingTitle": "Flotando en imagen en imagen",
+    "windowLabel": "Ventana de imagen en imagen",
+    "sizePresets": "Tamaños predefinidos de ventana",
+    "alwaysOnTop": "Siempre visible",
+    "close": "Cerrar imagen en imagen",
+    "resizeHandle": "Cambiar tamaño de ventana de imagen en imagen"
+  }
+}

@@ -6,11 +6,20 @@ import type {
   AiMode,
   AiModelOption,
   ApiProviderId,
+  BrowserTabId,
+  BrowserTabRecord,
   CachedProviderModels,
   SecretKeyStatus,
   SecretStatusReport,
-  WebProviderId,
+  WebPipState,
+  WebTabKey,
 } from './types';
+import {
+  MAX_BROWSER_TABS,
+  createBrowserTabId,
+  formatBrowserTabTitle,
+  isBrowserTabId,
+} from './browserTabs';
 import { fallbackModelsForProvider, filterChatModels, normalizeModelId } from './modelCapabilities';
 import { api } from '../api';
 import { t } from '../i18n';
@@ -30,7 +39,14 @@ class AiPanelState {
   cycleEffortSeq = $state(0);
   autoOpenedPageId = $state<string | null>(null);
   manualClosedForAuto = $state(false);
-  loadedWebProviders = $state<Set<WebProviderId>>(new Set());
+  loadedWebProviders = $state<Set<WebTabKey>>(new Set());
+  pipState = $state<WebPipState>({
+    active: false,
+    provider: null,
+    url: null,
+    title: null,
+    alwaysOnTop: true,
+  });
   modelsByProvider = $state<Partial<Record<ApiProviderId, AiModelOption[]>>>({});
   loadingModels = $state<Partial<Record<ApiProviderId, boolean>>>({});
   unsupportedEffortKeys = $state<Set<string>>(new Set());
@@ -108,7 +124,11 @@ class AiPanelState {
     prefs.aiPanelOpen = false;
     this.popoverOpen = false;
     if (!prefs.aiKeepWebSessions) {
-      this.loadedWebProviders = new Set();
+      const next = new Set<WebTabKey>();
+      if (this.pipState.active && this.pipState.provider) {
+        next.add(this.pipState.provider);
+      }
+      this.loadedWebProviders = next;
       void api.aiWebClose().catch(() => {});
     } else {
       void api.aiWebHide().catch(() => {});
@@ -129,12 +149,85 @@ class AiPanelState {
     prefs.aiMode = mode;
     if (mode === 'api') {
       if (!prefs.aiKeepWebSessions) {
-        this.loadedWebProviders = new Set();
+        const next = new Set<WebTabKey>();
+        if (this.pipState.active && this.pipState.provider) {
+          next.add(this.pipState.provider);
+        }
+        this.loadedWebProviders = next;
         void api.aiWebClose().catch(() => {});
       } else {
         void api.aiWebHide().catch(() => {});
       }
     }
+  }
+
+  setPipState(next: WebPipState) {
+    this.pipState = next;
+  }
+
+  openBrowserTab(initialUrl = '', initialTitle = ''): BrowserTabId | null {
+    if (prefs.aiBrowserTabs.length >= MAX_BROWSER_TABS) {
+      ui.toast(t('ai.browser.maxTabsNotice', { max: MAX_BROWSER_TABS }));
+      const last = prefs.aiBrowserTabs[prefs.aiBrowserTabs.length - 1];
+      if (last) prefs.aiMode = last.id;
+      return last?.id ?? null;
+    }
+    const id = createBrowserTabId(prefs.aiBrowserTabs.map((tab) => tab.id));
+    const title = initialTitle.trim() || (initialUrl ? formatBrowserTabTitle(initialUrl) : '');
+    const record: BrowserTabRecord = {
+      id,
+      title,
+      url: initialUrl,
+      createdAt: Date.now(),
+    };
+    prefs.aiBrowserTabs = [...prefs.aiBrowserTabs, record];
+    prefs.aiMode = id;
+    return id;
+  }
+
+  updateBrowserTab(id: BrowserTabId, patch: Partial<Pick<BrowserTabRecord, 'title' | 'url'>>) {
+    let changed = false;
+    const next = prefs.aiBrowserTabs.map((tab) => {
+      if (tab.id !== id) return tab;
+      const nextUrl = patch.url !== undefined ? patch.url : tab.url;
+      const nextTitle = patch.title !== undefined ? patch.title : tab.title;
+      if (nextUrl === tab.url && nextTitle === tab.title) return tab;
+      changed = true;
+      return { ...tab, url: nextUrl, title: nextTitle };
+    });
+    if (changed) prefs.aiBrowserTabs = next;
+  }
+
+  closeBrowserTab(id: BrowserTabId) {
+    const idx = prefs.aiBrowserTabs.findIndex((tab) => tab.id === id);
+    if (idx < 0) return;
+    const remaining = prefs.aiBrowserTabs.filter((tab) => tab.id !== id);
+    prefs.aiBrowserTabs = remaining;
+
+    const nextLoaded = new Set(this.loadedWebProviders);
+    nextLoaded.delete(id);
+    this.loadedWebProviders = nextLoaded;
+
+    if (this.pipState.active && this.pipState.provider === id) {
+      this.pipState = {
+        active: false,
+        provider: null,
+        url: null,
+        title: null,
+        alwaysOnTop: this.pipState.alwaysOnTop,
+      };
+    }
+
+    void api.aiWebClose(id).catch(() => {});
+
+    if (prefs.aiMode === id) {
+      const neighbor = remaining[Math.min(idx, remaining.length - 1)];
+      prefs.aiMode = neighbor ? neighbor.id : 'api';
+    }
+  }
+
+  isBrowserMode(mode: AiMode): mode is BrowserTabId {
+    return isBrowserTabId(mode);
   }
 
   newChat() {
