@@ -215,59 +215,61 @@
   ></div>
 
   <header class="panel-head">
-    <div class="head-switcher">
-      <Segmented
-        options={modeOptions}
-        value={segmentedValue}
-        onchange={(m) => aiState.setMode(m)}
-        label={t('ai.panel.modeSwitcher')}
-      />
-      {#each prefs.aiBrowserTabs as tab (tab.id)}
-        {@const tabTitle = formatBrowserTabTitle(tab.url, tab.title)}
-        <div
-          class="browser-tab-chip"
-          class:active={prefs.aiMode === tab.id}
-          data-tab-id={tab.id}
-        >
-          <button
-            type="button"
-            class="browser-tab-btn"
-            aria-pressed={prefs.aiMode === tab.id}
-            data-tip={tab.url || tabTitle}
-            onclick={() => aiState.setMode(tab.id)}
+    <div class="head-tabs-group">
+      <div class="head-switcher">
+        <Segmented
+          options={modeOptions}
+          value={segmentedValue}
+          onchange={(m) => aiState.setMode(m)}
+          label={t('ai.panel.modeSwitcher')}
+        />
+        {#each prefs.aiBrowserTabs as tab (tab.id)}
+          {@const tabTitle = formatBrowserTabTitle(tab.url, tab.title)}
+          <div
+            class="browser-tab-chip"
+            class:active={prefs.aiMode === tab.id}
+            data-tab-id={tab.id}
           >
-            <Icon
-              name={aiState.pipState.active && aiState.pipState.provider === tab.id ? 'pip' : 'globe'}
-              size={12}
-            />
-            <span class="browser-tab-label">{tabTitle}</span>
-          </button>
-          <button
-            type="button"
-            class="browser-tab-close"
-            aria-label={t('ai.browser.closeTab', { title: tabTitle })}
-            data-tip={t('ai.browser.closeTab', { title: tabTitle })}
-            onclick={(e) => {
-              e.stopPropagation();
-              aiState.closeBrowserTab(tab.id);
-            }}
-          >
-            <Icon name="x" size={11} />
-          </button>
-        </div>
-      {/each}
+            <button
+              type="button"
+              class="browser-tab-btn"
+              aria-pressed={prefs.aiMode === tab.id}
+              data-tip={tab.url || tabTitle}
+              onclick={() => aiState.setMode(tab.id)}
+            >
+              <Icon
+                name={aiState.pipState.active && aiState.pipState.provider === tab.id ? 'pip' : 'globe'}
+                size={12}
+              />
+              <span class="browser-tab-label">{tabTitle}</span>
+            </button>
+            <button
+              type="button"
+              class="browser-tab-close"
+              aria-label={t('ai.browser.closeTab', { title: tabTitle })}
+              data-tip={t('ai.browser.closeTab', { title: tabTitle })}
+              onclick={(e) => {
+                e.stopPropagation();
+                aiState.closeBrowserTab(tab.id);
+              }}
+            >
+              <Icon name="x" size={11} />
+            </button>
+          </div>
+        {/each}
+      </div>
+      <button
+        type="button"
+        class="browser-add-btn"
+        data-testid="ai-browser-add-tab"
+        data-tip={t('ai.browser.newTab')}
+        aria-label={t('ai.browser.newTab')}
+        onclick={() => aiState.openBrowserTab()}
+      >
+        <Icon name="plus" size={13} />
+        <Icon name="globe" size={13} />
+      </button>
     </div>
-    <button
-      type="button"
-      class="icon-btn browser-add-btn"
-      data-testid="ai-browser-add-tab"
-      data-tip={t('ai.browser.newTab')}
-      aria-label={t('ai.browser.newTab')}
-      onclick={() => aiState.openBrowserTab()}
-    >
-      <Icon name="plus" size={14} />
-    </button>
-    <span class="head-divider" aria-hidden="true"></span>
     <div class="head-actions">
       {#if prefs.aiMode === 'api'}
         <button
@@ -477,8 +479,15 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--bg-sidebar);
   }
-  .head-switcher {
+  .head-tabs-group {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .head-switcher {
+    flex: 0 1 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -551,14 +560,24 @@
   }
   .browser-add-btn {
     flex: none;
-    width: 26px;
-    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: var(--h-sm);
+    padding: 0 7px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hairline);
+    background: var(--fill-2);
+    color: var(--text-2);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
   }
-  .head-divider {
-    flex: none;
-    width: 1px;
-    height: 16px;
-    background: var(--hairline);
+  .browser-add-btn:hover {
+    background: var(--fill-3);
+    color: var(--text);
   }
   .head-actions {
     display: flex;
