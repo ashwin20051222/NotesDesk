@@ -190,6 +190,71 @@ NotesDesk preserves all core local-first workspace features from Thought Desk (v
 
 ---
 
+## Install
+
+Download unsigned prebuilt binaries for **v0.9.0** from [GitHub Releases](https://github.com/ashwin20051222/NotesDesk/releases/latest) (all artifacts are published with `SHA256SUMS`).
+
+### Windows (`x86_64`)
+
+- **Installer (`.exe`):** Download `NotesDesk-0.9.0-windows-x86_64-setup.exe` and run the NSIS installer (uses Microsoft Edge WebView2 on Windows 10/11 or installs the WebView2 Runtime bootstrapper automatically).
+- **Portable (`.exe`):** Download `NotesDesk-0.9.0-windows-x86_64.exe` and run it directly without installation. Set `THOUGHTDESK_DATA_DIR` to keep your workspace database in a custom folder.
+- *(If Windows SmartScreen warns on an unsigned binary, click **More info -> Run anyway**.)*
+
+### Ubuntu / Debian (`.deb`)
+
+```bash
+sudo apt install ./NotesDesk-0.9.0-linux-x86_64.deb
+```
+
+### Arch Linux (`.pkg.tar.zst` / `PKGBUILD`)
+
+Install the prebuilt package with `pacman`:
+
+```bash
+sudo pacman -U NotesDesk-0.9.0-linux-x86_64.pkg.tar.zst
+```
+
+Or build locally from [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD):
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+### Linux AppImage
+
+```bash
+chmod +x NotesDesk-0.9.0-linux-x86_64.AppImage
+./NotesDesk-0.9.0-linux-x86_64.AppImage
+```
+
+*(Ubuntu 22.04+ users running AppImages may need `sudo apt install libfuse2` if FUSE 2 is not installed.)*
+
+### macOS (`Universal`: Apple Silicon & Intel)
+
+1. Download `NotesDesk-0.9.0-macos-universal.dmg`, open it, and drag **NotesDesk** into **Applications**.
+2. Since the DMG is unsigned, if Gatekeeper blocks the first launch, run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/NotesDesk.app
+   ```
+
+### Verify Downloads (`SHA256SUMS`)
+
+```bash
+# Linux
+sha256sum -c SHA256SUMS --ignore-missing
+
+# macOS (after downloading the DMG + SHA256SUMS into the same folder)
+shasum -a 256 -c <(grep macos-universal.dmg SHA256SUMS)
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\NotesDesk-0.9.0-windows-x86_64-setup.exe -Algorithm SHA256
+```
+
+---
+
 ## Build from Source
 
 ### Prerequisites
@@ -283,6 +348,7 @@ NotesDesk/
 ├── src/                      # Svelte 5 app (editor, views, databases, AI panel UI)
 │   └── lib/ai/               # API chat, model/effort picker, edit engine, web tabs & PiP UI
 ├── src-tauri/src/            # Rust Tauri backend (SQLite, files, keyring, AI SSE, child webviews, PiP)
+├── packaging/                # Arch PKGBUILD and Freedesktop desktop entry
 ├── tests/                    # Unit tests & Playwright E2E suite
 ├── scripts/                  # Demo workspace generator (seed-demo.py)
 ├── server/ & supabase/       # Optional self-hosted collaboration relay & DB schema (AGPL source)

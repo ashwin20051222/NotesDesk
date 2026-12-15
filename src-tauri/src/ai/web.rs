@@ -182,6 +182,55 @@ struct ManagedWebview {
     current_title: Option<String>,
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
+#[derive(Debug, Clone, Default)]
+struct NonLinuxNavState {
+    history: Vec<String>,
+    index: usize,
+    can_go_back: bool,
+    can_go_forward: bool,
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+impl NonLinuxNavState {
+    fn record_finished(&mut self, url: &str) {
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        if self.history.get(self.index).map(String::as_str) != Some(url) {
+            if !self.history.is_empty() {
+                self.history.truncate(self.index + 1);
+            }
+            self.history.push(url.to_string());
+            self.index = self.history.len() - 1;
+        }
+        self.can_go_back = self.index > 0;
+        self.can_go_forward = self.index + 1 < self.history.len();
+    }
+
+    #[cfg(any(all(not(target_os = "linux"), not(target_os = "windows")), test))]
+    fn step_back(&mut self) -> Option<String> {
+        if self.index == 0 || self.history.is_empty() {
+            return None;
+        }
+        self.index -= 1;
+        self.can_go_back = self.index > 0;
+        self.can_go_forward = self.index + 1 < self.history.len();
+        self.history.get(self.index).cloned()
+    }
+
+    #[cfg(any(all(not(target_os = "linux"), not(target_os = "windows")), test))]
+    fn step_forward(&mut self) -> Option<String> {
+        if self.index + 1 >= self.history.len() {
+            return None;
+        }
+        self.index += 1;
+        self.can_go_back = self.index > 0;
+        self.can_go_forward = self.index + 1 < self.history.len();
+        self.history.get(self.index).cloned()
+    }
+}
+
 pub struct WebManagerState {
     views: HashMap<WebTabKey, ManagedWebview>,
     last_open: HashMap<WebTabKey, (Option<String>, WebBounds)>,
@@ -189,6 +238,12 @@ pub struct WebManagerState {
     visible: bool,
     pip_tab: Option<WebTabKey>,
     pip_always_on_top: bool,
+    #[cfg(not(target_os = "linux"))]
+    non_linux_pip_win: Option<String>,
+    #[cfg(not(target_os = "linux"))]
+    pip_seq: u64,
+    #[cfg(not(target_os = "linux"))]
+    non_linux_nav: HashMap<WebTabKey, NonLinuxNavState>,
     extra_domains: Vec<String>,
     inline_config: InlineConfig,
     ping_waiters: HashMap<WebTabKey, tokio::sync::oneshot::Sender<SelectorHealthReport>>,
@@ -209,6 +264,12 @@ impl Default for WebManagerState {
             visible: false,
             pip_tab: None,
             pip_always_on_top: true,
+            #[cfg(not(target_os = "linux"))]
+            non_linux_pip_win: None,
+            #[cfg(not(target_os = "linux"))]
+            pip_seq: 0,
+            #[cfg(not(target_os = "linux"))]
+            non_linux_nav: HashMap::new(),
             extra_domains: Vec::new(),
             inline_config: InlineConfig::default(),
             ping_waiters: HashMap::new(),
@@ -1001,6 +1062,8 @@ mod platform {
     }
 
     pub fn dock_in_pip(
+        _app: &AppHandle<Wry>,
+        _shared: Arc<Mutex<WebManagerState>>,
         child: &Webview<Wry>,
         tab: &WebTabKey,
         should_show: bool,
@@ -2564,27 +2627,477 @@ mod platform {
         child.close().map_err(|e| format!("close failed: {e}"))
     }
 
+    #[cfg(target_os = "windows")]
+    pub async fn eval_js(child: &Webview<Wry>, script: String) -> Result<String, String> {
+        use webview2_com::ExecuteScriptCompletedHandler;
+        use windows_core::HSTRING;
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let tx_err = tx.clone();
+        child
+            .with_webview(move |pv| {
+                let core = match unsafe { pv.controller().CoreWebView2() } {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if let Ok(mut g) = tx_err.lock() {
+                            if let Some(sender) = g.take() {
+                                let _ = sender.send(Err(format!("CoreWebView2 unavailable: {e}")));
+                            }
+                        }
+                        return;
+                    }
+                };
+                let js = HSTRING::from(script.as_str());
+                let tx_cb = tx_err.clone();
+                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |err, res| {
+                    let mapped = match err {
+                        Ok(()) => Ok(res),
+                        Err(e) => Err(format!("JavaScript evaluation failed: {e}")),
+                    };
+                    if let Ok(mut g) = tx_cb.lock() {
+                        if let Some(sender) = g.take() {
+                            let _ = sender.send(mapped);
+                        }
+                    }
+                    Ok(())
+                }));
+                if let Err(e) = unsafe { core.ExecuteScript(&js, &handler) } {
+                    if let Ok(mut g) = tx_err.lock() {
+                        if let Some(sender) = g.take() {
+                            let _ = sender.send(Err(format!("ExecuteScript failed: {e}")));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("with_webview failed: {e}"))?;
+        tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+            .await
+            .map_err(|_| "Timed out reading from web page".to_string())?
+            .map_err(|_| "Evaluation channel closed".to_string())?
+    }
+
+    #[cfg(not(target_os = "windows"))]
     pub async fn eval_js(_child: &Webview<Wry>, _script: String) -> Result<String, String> {
         Err("Direct DOM script evaluation is not implemented on this platform; use the clipboard bridge buttons.".into())
     }
 
     pub fn reload(child: &Webview<Wry>) -> Result<(), String> {
-        child
-            .eval("window.location.reload()")
-            .map_err(|e| format!("Reload failed: {e}"))
+        child.reload().map_err(|e| format!("Reload failed: {e}"))
+    }
+
+    fn resolve_nav_title(title_opt: Option<&str>, url: &str, fallback_id: &str) -> String {
+        if let Some(t) = title_opt.map(str::trim).filter(|t| !t.is_empty()) {
+            return t.to_string();
+        }
+        Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| {
+                if url.is_empty() {
+                    fallback_id.to_string()
+                } else {
+                    url.to_string()
+                }
+            })
+    }
+
+    fn sync_pip_title_if_active(
+        app: &AppHandle<Wry>,
+        shared: &Arc<Mutex<WebManagerState>>,
+        tab: &WebTabKey,
+        title: &str,
+    ) {
+        let pip_win_lbl = shared.lock().ok().and_then(|g| {
+            if g.pip_tab.as_ref() == Some(tab) {
+                g.non_linux_pip_win.clone()
+            } else {
+                None
+            }
+        });
+        if let Some(lbl) = pip_win_lbl {
+            if let Some(pip_win) = app.get_window(&lbl) {
+                let _ = pip_win.set_title(title);
+            }
+            emit_pip_state_from_shared(app, shared);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn refresh_windows_nav_async(
+        app: AppHandle<Wry>,
+        shared: Arc<Mutex<WebManagerState>>,
+        tab: WebTabKey,
+        wv: &Webview<Wry>,
+        fallback_url: String,
+        title_override: Option<String>,
+    ) {
+        let fallback_emit = fallback_url.clone();
+        let app_cb = app.clone();
+        let shared_cb = shared.clone();
+        let tab_cb = tab.clone();
+        let title_cb = title_override.clone();
+        let scheduled = wv.with_webview(move |pv| {
+            let (url, doc_title, can_go_back, can_go_forward) = unsafe {
+                if let Ok(core) = pv.controller().CoreWebView2() {
+                    let mut back = windows_core::BOOL(0);
+                    let mut fwd = windows_core::BOOL(0);
+                    let _ = core.CanGoBack(&mut back);
+                    let _ = core.CanGoForward(&mut fwd);
+
+                    let mut src_pwstr = windows_core::PWSTR::null();
+                    let live_url = if core.Source(&mut src_pwstr).is_ok() {
+                        let s = webview2_com::take_pwstr(src_pwstr);
+                        if s.is_empty() { fallback_emit } else { s }
+                    } else {
+                        fallback_emit
+                    };
+
+                    let mut title_pwstr = windows_core::PWSTR::null();
+                    let live_title = if core.DocumentTitle(&mut title_pwstr).is_ok() {
+                        let t = webview2_com::take_pwstr(title_pwstr);
+                        if t.trim().is_empty() { None } else { Some(t) }
+                    } else {
+                        None
+                    };
+
+                    (live_url, live_title, back.as_bool(), fwd.as_bool())
+                } else {
+                    (fallback_emit, None, false, false)
+                }
+            };
+
+            if url.is_empty() || url == "about:blank" {
+                return;
+            }
+
+            let chosen_title = title_cb.filter(|t| !t.trim().is_empty()).or(doc_title);
+            let resolved_title = {
+                let mut guard = match shared_cb.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                if let Some(entry) = guard.views.get_mut(&tab_cb) {
+                    entry.current_url = Some(url.clone());
+                    if let Some(ref t) = chosen_title {
+                        entry.current_title = Some(t.clone());
+                    }
+                }
+                let stored_title = guard
+                    .views
+                    .get(&tab_cb)
+                    .and_then(|e| e.current_title.clone());
+                let nav = guard.non_linux_nav.entry(tab_cb.clone()).or_default();
+                nav.can_go_back = can_go_back;
+                nav.can_go_forward = can_go_forward;
+                resolve_nav_title(
+                    chosen_title.as_deref().or(stored_title.as_deref()),
+                    &url,
+                    tab_cb.id(),
+                )
+            };
+
+            sync_pip_title_if_active(&app_cb, &shared_cb, &tab_cb, &resolved_title);
+            emit_to_main(
+                &app_cb,
+                "td-ai-web-nav",
+                WebNavEvent {
+                    provider: tab_cb.id().to_string(),
+                    url,
+                    title: resolved_title,
+                    can_go_back,
+                    can_go_forward,
+                },
+            );
+        });
+
+        if scheduled.is_err() && !fallback_url.is_empty() && fallback_url != "about:blank" {
+            let (title, can_back, can_fwd) = shared
+                .lock()
+                .ok()
+                .map(|g| {
+                    let stored = g.views.get(&tab).and_then(|e| e.current_title.as_deref());
+                    let t = resolve_nav_title(
+                        title_override.as_deref().or(stored),
+                        &fallback_url,
+                        tab.id(),
+                    );
+                    let nav = g.non_linux_nav.get(&tab);
+                    (
+                        t,
+                        nav.is_some_and(|n| n.can_go_back),
+                        nav.is_some_and(|n| n.can_go_forward),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    (
+                        resolve_nav_title(title_override.as_deref(), &fallback_url, tab.id()),
+                        false,
+                        false,
+                    )
+                });
+            emit_to_main(
+                &app,
+                "td-ai-web-nav",
+                WebNavEvent {
+                    provider: tab.id().to_string(),
+                    url: fallback_url,
+                    title,
+                    can_go_back: can_back,
+                    can_go_forward: can_fwd,
+                },
+            );
+        }
+    }
+
+    pub fn handle_page_load(
+        app: &AppHandle<Wry>,
+        shared: &Arc<Mutex<WebManagerState>>,
+        tab: &WebTabKey,
+        wv: &Webview<Wry>,
+        event: tauri::webview::PageLoadEvent,
+        url_str: String,
+    ) {
+        #[cfg(not(target_os = "windows"))]
+        let _ = wv;
+
+        match event {
+            tauri::webview::PageLoadEvent::Started => {
+                if !url_str.is_empty() && url_str != "about:blank" {
+                    emit_state(app, tab, "loading", Some(&url_str), None, false);
+                }
+            }
+            tauri::webview::PageLoadEvent::Finished => {
+                if url_str.is_empty() || url_str == "about:blank" {
+                    return;
+                }
+
+                #[cfg(target_os = "windows")]
+                {
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.crash_counts.remove(tab);
+                        if let Some(entry) = guard.views.get_mut(tab) {
+                            entry.current_url = Some(url_str.clone());
+                        }
+                        guard
+                            .non_linux_nav
+                            .entry(tab.clone())
+                            .or_default()
+                            .record_finished(&url_str);
+                    }
+                    emit_state(app, tab, "ready", Some(&url_str), None, false);
+                    refresh_windows_nav_async(
+                        app.clone(),
+                        shared.clone(),
+                        tab.clone(),
+                        wv,
+                        url_str,
+                        None,
+                    );
+                }
+
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let (resolved_title, can_go_back, can_go_forward) = {
+                        let Ok(mut guard) = shared.lock() else {
+                            emit_state(app, tab, "ready", Some(&url_str), None, false);
+                            return;
+                        };
+                        guard.crash_counts.remove(tab);
+                        if let Some(entry) = guard.views.get_mut(tab) {
+                            entry.current_url = Some(url_str.clone());
+                        }
+                        let stored_title =
+                            guard.views.get(tab).and_then(|e| e.current_title.clone());
+                        let nav = guard.non_linux_nav.entry(tab.clone()).or_default();
+                        nav.record_finished(&url_str);
+                        let back = nav.can_go_back;
+                        let fwd = nav.can_go_forward;
+                        let title =
+                            resolve_nav_title(stored_title.as_deref(), &url_str, tab.id());
+                        (title, back, fwd)
+                    };
+                    emit_state(app, tab, "ready", Some(&url_str), None, false);
+                    sync_pip_title_if_active(app, shared, tab, &resolved_title);
+                    emit_to_main(
+                        app,
+                        "td-ai-web-nav",
+                        WebNavEvent {
+                            provider: tab.id().to_string(),
+                            url: url_str,
+                            title: resolved_title,
+                            can_go_back,
+                            can_go_forward,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn handle_title_changed(
+        app: &AppHandle<Wry>,
+        shared: &Arc<Mutex<WebManagerState>>,
+        tab: &WebTabKey,
+        wv: &Webview<Wry>,
+        raw_title: String,
+    ) {
+        #[cfg(not(target_os = "windows"))]
+        let _ = wv;
+
+        let clean_title = raw_title.trim().to_string();
+        let (fallback_url, stored_title, can_back, can_fwd) = {
+            let Ok(mut guard) = shared.lock() else {
+                return;
+            };
+            if !clean_title.is_empty() {
+                if let Some(entry) = guard.views.get_mut(tab) {
+                    entry.current_title = Some(clean_title.clone());
+                }
+            }
+            let url = guard
+                .views
+                .get(tab)
+                .and_then(|e| e.current_url.clone().or_else(|| e.custom_url.clone()))
+                .or_else(|| {
+                    guard
+                        .last_open
+                        .get(tab)
+                        .and_then(|(cu, _)| cu.clone())
+                })
+                .unwrap_or_else(|| tab.default_url().to_string());
+            let stored = guard.views.get(tab).and_then(|e| e.current_title.clone());
+            let nav = guard.non_linux_nav.get(tab);
+            (
+                url,
+                stored,
+                nav.is_some_and(|n| n.can_go_back),
+                nav.is_some_and(|n| n.can_go_forward),
+            )
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            let _ = stored_title;
+            let override_title = if clean_title.is_empty() {
+                None
+            } else {
+                Some(clean_title)
+            };
+            refresh_windows_nav_async(
+                app.clone(),
+                shared.clone(),
+                tab.clone(),
+                wv,
+                fallback_url,
+                override_title,
+            );
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if fallback_url.is_empty() || fallback_url == "about:blank" {
+                return;
+            }
+            let title_arg = if clean_title.is_empty() {
+                stored_title.as_deref()
+            } else {
+                Some(clean_title.as_str())
+            };
+            let resolved_title = resolve_nav_title(title_arg, &fallback_url, tab.id());
+            sync_pip_title_if_active(app, shared, tab, &resolved_title);
+            emit_to_main(
+                app,
+                "td-ai-web-nav",
+                WebNavEvent {
+                    provider: tab.id().to_string(),
+                    url: fallback_url,
+                    title: resolved_title,
+                    can_go_back: can_back,
+                    can_go_forward: can_fwd,
+                },
+            );
+        }
     }
 
     pub fn emit_existing_status(
         app: &AppHandle<Wry>,
-        _shared: &Arc<Mutex<WebManagerState>>,
+        shared: &Arc<Mutex<WebManagerState>>,
         child: &Webview<Wry>,
         provider: &WebTabKey,
     ) {
         let cur = child.url().ok().map(|u| u.to_string());
         emit_state(app, provider, "ready", cur.as_deref(), None, false);
+
+        let fallback_url = cur
+            .filter(|u| !u.is_empty() && u != "about:blank")
+            .or_else(|| {
+                shared.lock().ok().and_then(|g| {
+                    g.views
+                        .get(provider)
+                        .and_then(|e| e.current_url.clone().or_else(|| e.custom_url.clone()))
+                })
+            })
+            .unwrap_or_default();
+
+        #[cfg(target_os = "windows")]
+        {
+            refresh_windows_nav_async(
+                app.clone(),
+                shared.clone(),
+                provider.clone(),
+                child,
+                fallback_url,
+                None,
+            );
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if fallback_url.is_empty() || fallback_url == "about:blank" {
+                return;
+            }
+            let (resolved_title, can_back, can_fwd) = shared
+                .lock()
+                .ok()
+                .map(|g| {
+                    let stored_title = g
+                        .views
+                        .get(provider)
+                        .and_then(|e| e.current_title.as_deref());
+                    let title = resolve_nav_title(stored_title, &fallback_url, provider.id());
+                    let nav = g.non_linux_nav.get(provider);
+                    (
+                        title,
+                        nav.is_some_and(|n| n.can_go_back),
+                        nav.is_some_and(|n| n.can_go_forward),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    (
+                        resolve_nav_title(None, &fallback_url, provider.id()),
+                        false,
+                        false,
+                    )
+                });
+            emit_to_main(
+                app,
+                "td-ai-web-nav",
+                WebNavEvent {
+                    provider: provider.id().to_string(),
+                    url: fallback_url,
+                    title: resolved_title,
+                    can_go_back: can_back,
+                    can_go_forward: can_fwd,
+                },
+            );
+        }
     }
 
-    pub async fn clear_webview_data(_child: &Webview<Wry>) {}
+    pub async fn clear_webview_data(child: &Webview<Wry>) {
+        let _ = child.clear_all_browsing_data();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
 
     pub fn supports_isolated_world() -> bool {
         false
@@ -2604,22 +3117,38 @@ mod platform {
 
     pub fn configure_and_load_child(
         app: &AppHandle<Wry>,
-        _shared: Arc<Mutex<WebManagerState>>,
+        shared: Arc<Mutex<WebManagerState>>,
         child: &Webview<Wry>,
         provider: WebTabKey,
         _data_dir: PathBuf,
         initial_url: Url,
         _custom_host: Option<String>,
     ) -> Result<(), String> {
-        let cur = child.url().ok().map(|u| u.to_string());
-        emit_state(
-            app,
-            &provider,
-            "ready",
-            cur.as_deref().or(Some(initial_url.as_str())),
-            None,
-            false,
-        );
+        let already_loaded = shared
+            .lock()
+            .ok()
+            .and_then(|g| g.non_linux_nav.get(&provider).map(|n| !n.history.is_empty()))
+            .unwrap_or(false);
+        if already_loaded {
+            let cur = child.url().ok().map(|u| u.to_string());
+            emit_state(
+                app,
+                &provider,
+                "ready",
+                cur.as_deref().or(Some(initial_url.as_str())),
+                None,
+                false,
+            );
+        } else {
+            emit_state(
+                app,
+                &provider,
+                "loading",
+                Some(initial_url.as_str()),
+                None,
+                false,
+            );
+        }
         Ok(())
     }
 
@@ -2630,34 +3159,308 @@ mod platform {
             .map_err(|e| format!("Navigate failed: {e}"))
     }
 
+    #[cfg(target_os = "windows")]
+    async fn step_windows_history(child: &Webview<Wry>, forward: bool) -> Result<bool, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let tx_cb = tx.clone();
+        let action_label = if forward { "go_forward" } else { "go_back" };
+        child
+            .with_webview(move |pv| {
+                let res = unsafe {
+                    match pv.controller().CoreWebView2() {
+                        Ok(core) => {
+                            let mut can = windows_core::BOOL(0);
+                            if forward {
+                                if core.CanGoForward(&mut can).is_ok() && can.as_bool() {
+                                    core.GoForward()
+                                        .map(|()| true)
+                                        .map_err(|e| format!("GoForward failed: {e}"))
+                                } else {
+                                    Ok(false)
+                                }
+                            } else if core.CanGoBack(&mut can).is_ok() && can.as_bool() {
+                                core.GoBack()
+                                    .map(|()| true)
+                                    .map_err(|e| format!("GoBack failed: {e}"))
+                            } else {
+                                Ok(false)
+                            }
+                        }
+                        Err(e) => Err(format!("CoreWebView2 unavailable: {e}")),
+                    }
+                };
+                if let Ok(mut g) = tx_cb.lock() {
+                    if let Some(sender) = g.take() {
+                        let _ = sender.send(res);
+                    }
+                }
+            })
+            .map_err(|e| format!("{action_label} failed: {e}"))?;
+        rx.await
+            .map_err(|_| format!("{action_label} channel closed"))?
+    }
+
+    #[cfg(target_os = "windows")]
     pub async fn go_back(child: &Webview<Wry>) -> Result<bool, String> {
-        let _ = child.eval("window.history.back()");
+        step_windows_history(child, false).await
+    }
+
+    #[cfg(target_os = "windows")]
+    pub async fn go_forward(child: &Webview<Wry>) -> Result<bool, String> {
+        step_windows_history(child, true).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn tab_from_webview(child: &Webview<Wry>) -> Option<WebTabKey> {
+        child
+            .label()
+            .strip_prefix("ai-web-")
+            .and_then(|id| WebTabKey::parse(id).ok())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    async fn step_history(child: &Webview<Wry>, forward: bool) -> Result<bool, String> {
+        let Some(tab) = tab_from_webview(child) else {
+            return Ok(false);
+        };
+        let app = child.app_handle().clone();
+        let state = app.state::<WebPanelState>();
+        let nav_event = {
+            let mut guard = state
+                .inner
+                .lock()
+                .map_err(|_| "Web panel mutex poisoned".to_string())?;
+            let next_url = guard.non_linux_nav.get_mut(&tab).and_then(|nav| {
+                if forward {
+                    nav.step_forward()
+                } else {
+                    nav.step_back()
+                }
+            });
+            let Some(next_url) = next_url else {
+                return Ok(false);
+            };
+            let (can_back, can_fwd) = guard
+                .non_linux_nav
+                .get(&tab)
+                .map(|n| (n.can_go_back, n.can_go_forward))
+                .unwrap_or((false, false));
+            if let Some(entry) = guard.views.get_mut(&tab) {
+                entry.current_url = Some(next_url.clone());
+            }
+            let stored_title = guard.views.get(&tab).and_then(|e| e.current_title.as_deref());
+            let title = resolve_nav_title(stored_title, &next_url, tab.id());
+            WebNavEvent {
+                provider: tab.id().to_string(),
+                url: next_url,
+                title,
+                can_go_back: can_back,
+                can_go_forward: can_fwd,
+            }
+        };
+        let (script, label) = if forward {
+            ("window.history.forward()", "go_forward")
+        } else {
+            ("window.history.back()", "go_back")
+        };
+        child
+            .eval(script)
+            .map_err(|e| format!("{label} eval failed: {e}"))?;
+        emit_to_main(&app, "td-ai-web-nav", nav_event);
         Ok(true)
     }
 
+    #[cfg(not(target_os = "windows"))]
+    pub async fn go_back(child: &Webview<Wry>) -> Result<bool, String> {
+        step_history(child, false).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
     pub async fn go_forward(child: &Webview<Wry>) -> Result<bool, String> {
-        let _ = child.eval("window.history.forward()");
-        Ok(true)
+        step_history(child, true).await
     }
 
     pub fn dock_out_pip(
-        _app: &AppHandle<Wry>,
-        _shared: Arc<Mutex<WebManagerState>>,
-        _child: &Webview<Wry>,
-        _tab: &WebTabKey,
-        _pip_title: &str,
-        _always_on_top: bool,
+        app: &AppHandle<Wry>,
+        shared: Arc<Mutex<WebManagerState>>,
+        child: &Webview<Wry>,
+        tab: &WebTabKey,
+        pip_title: &str,
+        always_on_top: bool,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send {
-        async { Err("Picture-in-Picture requires Linux WebKitGTK in this build".into()) }
+        let app = app.clone();
+        let child = child.clone();
+        let tab = tab.clone();
+        let pip_title = pip_title.to_string();
+        async move {
+            let (existing_lbl, prev_orphan_lbl, pip_win_label) = {
+                let mut guard = shared
+                    .lock()
+                    .map_err(|_| "Web panel mutex poisoned".to_string())?;
+                if guard.pip_tab.as_ref() == Some(&tab) {
+                    if let Some(ref lbl) = guard.non_linux_pip_win {
+                        (Some(lbl.clone()), None, String::new())
+                    } else {
+                        guard.pip_seq = guard.pip_seq.wrapping_add(1);
+                        (None, None, format!("ai-web-pip-{}", guard.pip_seq))
+                    }
+                } else {
+                    let prev = guard.non_linux_pip_win.take();
+                    guard.pip_seq = guard.pip_seq.wrapping_add(1);
+                    (None, prev, format!("ai-web-pip-{}", guard.pip_seq))
+                }
+            };
+
+            if let Some(lbl) = existing_lbl {
+                if let Some(win) = app.get_window(&lbl) {
+                    let _ = win.set_always_on_top(always_on_top);
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    return Ok(());
+                }
+            }
+
+            if let Some(old) = prev_orphan_lbl {
+                if let Some(win) = app.get_window(&old) {
+                    let _ = win.destroy();
+                }
+            }
+
+            let pip_win_label = if pip_win_label.is_empty() {
+                let mut guard = shared
+                    .lock()
+                    .map_err(|_| "Web panel mutex poisoned".to_string())?;
+                guard.pip_seq = guard.pip_seq.wrapping_add(1);
+                format!("ai-web-pip-{}", guard.pip_seq)
+            } else {
+                pip_win_label
+            };
+
+            let pip_win = tauri::window::WindowBuilder::new(&app, pip_win_label.as_str())
+                .title(pip_title.as_str())
+                .inner_size(480.0, 290.0)
+                .min_inner_size(280.0, 180.0)
+                .resizable(true)
+                .decorations(true)
+                .always_on_top(always_on_top)
+                .build()
+                .map_err(|e| format!("Failed to create PiP window: {e}"))?;
+
+            if let Err(e) = child.reparent(&pip_win) {
+                let _ = pip_win.destroy();
+                return Err(format!("Failed to reparent webview into PiP window: {e}"));
+            }
+
+            if let Ok(phys) = pip_win.inner_size() {
+                if phys.width > 0 && phys.height > 0 {
+                    let _ = child.set_bounds(tauri::Rect {
+                        position: tauri::PhysicalPosition::new(0i32, 0i32).into(),
+                        size: tauri::Size::Physical(phys),
+                    });
+                }
+            }
+            if let Err(e) = child.show() {
+                if let Some(main_win) = app.get_window("main") {
+                    let _ = child.reparent(&main_win);
+                }
+                let _ = pip_win.destroy();
+                return Err(format!("Failed to show PiP webview: {e}"));
+            }
+
+            {
+                let mut guard = shared
+                    .lock()
+                    .map_err(|_| "Web panel mutex poisoned".to_string())?;
+                guard.non_linux_pip_win = Some(pip_win_label.clone());
+            }
+
+            let child_ev = child.clone();
+            let shared_ev = shared.clone();
+            let pip_lbl_ev = pip_win_label.clone();
+            let app_ev = app.clone();
+            let tab_id = tab.id().to_string();
+            pip_win.on_window_event(move |event| match event {
+                tauri::WindowEvent::Resized(phys)
+                | tauri::WindowEvent::ScaleFactorChanged {
+                    new_inner_size: phys, ..
+                } => {
+                    if phys.width > 0
+                        && phys.height > 0
+                        && shared_ev.lock().ok().is_some_and(|g| {
+                            g.non_linux_pip_win.as_deref() == Some(pip_lbl_ev.as_str())
+                        })
+                    {
+                        let _ = child_ev.set_bounds(tauri::Rect {
+                            position: tauri::PhysicalPosition::new(0i32, 0i32).into(),
+                            size: tauri::Size::Physical(*phys),
+                        });
+                    }
+                }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let app_inner = app_ev.clone();
+                    let id = tab_id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_inner.state::<WebPanelState>();
+                        let _ = set_pip(&app_inner, &state, &id, false).await;
+                    });
+                }
+                _ => {}
+            });
+
+            let _ = pip_win.show();
+            let _ = pip_win.set_focus();
+            Ok(())
+        }
     }
 
     pub fn dock_in_pip(
-        _child: &Webview<Wry>,
+        app: &AppHandle<Wry>,
+        shared: Arc<Mutex<WebManagerState>>,
+        child: &Webview<Wry>,
         _tab: &WebTabKey,
-        _should_show: bool,
-        _bounds: Option<WebBounds>,
+        should_show: bool,
+        bounds: Option<WebBounds>,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send {
-        async { Ok(()) }
+        let app = app.clone();
+        let child = child.clone();
+        async move {
+            let pip_win_label = shared
+                .lock()
+                .ok()
+                .and_then(|mut g| g.non_linux_pip_win.take());
+
+            if let Some(main_win) = app.get_window("main") {
+                if let Err(e) = child.reparent(&main_win) {
+                    if let Some(lbl) = pip_win_label {
+                        if let Ok(mut g) = shared.lock() {
+                            g.non_linux_pip_win = Some(lbl);
+                        }
+                    }
+                    return Err(format!("Failed to return webview to main window: {e}"));
+                }
+                if should_show {
+                    if let Some(b) = bounds {
+                        set_bounds(&child, b)?;
+                    }
+                    child
+                        .show()
+                        .map_err(|e| format!("Failed to show docked webview: {e}"))?;
+                } else {
+                    let _ = child.hide();
+                }
+            }
+
+            if let Some(lbl) = pip_win_label {
+                if let Some(pip_win) = app.get_window(&lbl) {
+                    let _ = pip_win.destroy();
+                }
+            }
+
+            Ok(())
+        }
     }
 
     pub async fn read_clipboard(_app: &AppHandle<Wry>, _want_image: bool) -> Result<ClipboardSnapshot, String> {
@@ -2792,6 +3595,12 @@ pub async fn open_or_focus(
         let pop_shared = state.inner.clone();
         let pop_tab = tab.clone();
         let pop_custom_host = custom_host.clone();
+        let load_app = app.clone();
+        let load_shared = state.inner.clone();
+        let load_tab = tab.clone();
+        let title_app = app.clone();
+        let title_shared = state.inner.clone();
+        let title_tab = tab.clone();
         tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(url.clone()))
             .data_directory(data_dir.clone())
             .on_navigation(move |nav_url| {
@@ -2862,6 +3671,19 @@ pub async fn open_or_focus(
                     }
                 }
             })
+            .on_page_load(move |wv, payload| {
+                platform::handle_page_load(
+                    &load_app,
+                    &load_shared,
+                    &load_tab,
+                    &wv,
+                    payload.event(),
+                    payload.url().as_str().to_string(),
+                );
+            })
+            .on_document_title_changed(move |wv, title| {
+                platform::handle_title_changed(&title_app, &title_shared, &title_tab, &wv, title);
+            })
     };
 
     let child = main_win
@@ -2876,6 +3698,8 @@ pub async fn open_or_focus(
 
     {
         let mut guard = state.inner.lock().map_err(|_| "Web panel mutex poisoned".to_string())?;
+        #[cfg(not(target_os = "linux"))]
+        guard.non_linux_nav.remove(&tab);
         guard.views.insert(
             tab.clone(),
             ManagedWebview {
@@ -3015,6 +3839,8 @@ pub async fn close_provider_or_all(
                 if let Some(entry) = guard.views.remove(&p) {
                     labels.push(entry.webview_label);
                 }
+                #[cfg(not(target_os = "linux"))]
+                guard.non_linux_nav.remove(&p);
                 if guard.active.as_ref() == Some(&p) {
                     guard.active = None;
                     guard.visible = false;
@@ -3032,6 +3858,8 @@ pub async fn close_provider_or_all(
                     if let Some(entry) = guard.views.remove(&k) {
                         labels.push(entry.webview_label);
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    guard.non_linux_nav.remove(&k);
                 }
                 guard.active = None;
                 guard.visible = false;
@@ -3225,7 +4053,7 @@ pub async fn set_pip(
         if let Some(lbl) = label {
             let fut = app
                 .get_webview(&lbl)
-                .map(|wv| platform::dock_in_pip(&wv, &tab, should_show, bounds));
+                .map(|wv| platform::dock_in_pip(app, state.inner.clone(), &wv, &tab, should_show, bounds));
             if let Some(f) = fut {
                 f.await?;
             }
@@ -3702,5 +4530,55 @@ mod tests {
         }
         assert_eq!(decode_clipboard_html(&utf16).as_deref(), Some("<p>x</p>"));
         assert_eq!(decode_clipboard_html(b"   \0"), None);
+    }
+
+    #[test]
+    fn non_linux_nav_history_tracks_back_forward_and_truncates() {
+        let mut nav = NonLinuxNavState::default();
+        nav.record_finished("about:blank");
+        assert!(nav.history.is_empty());
+
+        nav.record_finished("https://en.wikipedia.org/wiki/Main_Page");
+        assert!(!nav.can_go_back);
+        assert!(!nav.can_go_forward);
+
+        nav.record_finished("https://en.wikipedia.org/wiki/Rust");
+        assert!(nav.can_go_back);
+        assert!(!nav.can_go_forward);
+
+        assert_eq!(
+            nav.step_back().as_deref(),
+            Some("https://en.wikipedia.org/wiki/Main_Page")
+        );
+        assert!(!nav.can_go_back);
+        assert!(nav.can_go_forward);
+
+        // Revisiting current index on PageLoadEvent::Finished preserves forward stack.
+        nav.record_finished("https://en.wikipedia.org/wiki/Main_Page");
+        assert!(!nav.can_go_back);
+        assert!(nav.can_go_forward);
+
+        assert_eq!(
+            nav.step_forward().as_deref(),
+            Some("https://en.wikipedia.org/wiki/Rust")
+        );
+        assert!(nav.can_go_back);
+        assert!(!nav.can_go_forward);
+
+        // Step back then navigate to a new page truncates forward branch.
+        assert_eq!(
+            nav.step_back().as_deref(),
+            Some("https://en.wikipedia.org/wiki/Main_Page")
+        );
+        nav.record_finished("https://en.wikipedia.org/wiki/Tauri");
+        assert!(nav.can_go_back);
+        assert!(!nav.can_go_forward);
+        assert_eq!(
+            nav.history,
+            vec![
+                "https://en.wikipedia.org/wiki/Main_Page",
+                "https://en.wikipedia.org/wiki/Tauri",
+            ]
+        );
     }
 }

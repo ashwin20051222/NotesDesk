@@ -32,7 +32,7 @@ jobs:
       - name: Linux libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev libdbus-1-dev libfuse2 file
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev librsvg2-dev libdbus-1-dev libfuse2 file patchelf
 
       - run: npm ci
 
@@ -47,11 +47,49 @@ jobs:
           bundle=src-tauri/target/release/bundle
           mkdir -p release
           cp "$bundle"/appimage/*.AppImage "release/NotesDesk-${version}-linux-x86_64.AppImage"
+          chmod +x "release/NotesDesk-${version}-linux-x86_64.AppImage"
           cp "$bundle"/deb/*.deb "release/NotesDesk-${version}-linux-x86_64.deb"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-linux
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+
+  arch:
+    runs-on: ubuntu-22.04
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Su --noconfirm
+          pacman -S --noconfirm --needed base-devel nodejs npm rust webkit2gtk-4.1 gtk3 libsoup3 openssl librsvg git
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Build Arch package
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkgver=${version//-/.}
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          rm -rf /tmp/arch-pkg
+          mkdir -p /tmp/arch-pkg
+          cp packaging/arch/PKGBUILD /tmp/arch-pkg/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${pkgver}/" /tmp/arch-pkg/PKGBUILD
+          git archive --format=tar.gz --prefix="NotesDesk-${pkgver}/" HEAD -o "/tmp/arch-pkg/NotesDesk-${pkgver}.tar.gz"
+          chown -R builder:builder /tmp/arch-pkg
+          su - builder -c "cd /tmp/arch-pkg && makepkg -f --noconfirm"
+          mkdir -p release
+          cp /tmp/arch-pkg/notesdesk-${pkgver}-*-x86_64.pkg.tar.zst "release/NotesDesk-${version}-linux-x86_64.pkg.tar.zst"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-arch
           path: release/
           if-no-files-found: error
           retention-days: 14
@@ -83,7 +121,10 @@ jobs:
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           New-Item -ItemType Directory -Force release | Out-Null
-          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe "release/NotesDesk-$version-windows-x86_64-setup.exe"
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "Missing NSIS installer in src-tauri/target/release/bundle/nsis" }
+          Copy-Item $nsis.FullName "release/NotesDesk-$version-windows-x86_64-setup.exe"
+          Copy-Item "src-tauri/target/release/thought-desk.exe" "release/NotesDesk-$version-windows-x86_64.exe"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -130,7 +171,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [linux, windows, macos]
+    needs: [linux, arch, windows, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -145,8 +186,15 @@ jobs:
           cd release
           sha256sum NotesDesk-* > SHA256SUMS
 
-      - name: Draft GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* --draft --title "NotesDesk ${GITHUB_REF_NAME#v}" --notes "Unsigned release builds for $GITHUB_REF_NAME. Verify downloads against SHA256SUMS."
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false
+          else
+            gh release create "$GITHUB_REF_NAME" release/* \
+              --title "NotesDesk ${GITHUB_REF_NAME#v}" \
+              --notes "Unsigned release builds for $GITHUB_REF_NAME. Verify downloads against SHA256SUMS."
+          fi

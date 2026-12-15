@@ -33,7 +33,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": ["nsis", "deb", "appimage", "dmg"],
     "category": "Productivity",
     "copyright": "Copyright (C) 2026 Kusule; NotesDesk modifications Copyright (C) 2026 ashwin20051222. Licensed under AGPL-3.0-or-later.",
     "license": "AGPL-3.0-or-later",
@@ -47,6 +47,20 @@
     ],
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" }
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libsoup-3.0-0",
+          "libssl3",
+          "librsvg2-2"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
     }
   }
 }

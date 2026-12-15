@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=NotesDesk
+Comment=A fast, local-first study notes app with a built-in AI side panel
+Exec=thought-desk %U
+Icon=notesdesk
+Terminal=false
+Type=Application
+Categories=Office;Education;Utility;
+StartupWMClass=thought-desk
+
