@@ -182,9 +182,8 @@ test('Parts A-D: NVIDIA custom key visibility, Web reply/image extraction & wrap
       );
     });
     await page.getByRole('button', { name: 'Add last reply' }).click();
-    const toastMsg = page.locator('.toast .msg').first();
+    const toastMsg = page.locator('.toast .msg', { hasText: /still generating/i }).first();
     await expect(toastMsg).toBeVisible();
-    await expect(toastMsg).toContainText(/still generating/i);
     const whiteSpace = await toastMsg.evaluate((el) => getComputedStyle(el).whiteSpace);
     expect(whiteSpace).toBe('normal');
 
