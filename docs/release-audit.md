@@ -1,10 +1,10 @@
 # Release Security & Privacy Audit
 
-- **Date:** 2026-12-01
+- **Date:** 2026-12-15
 - **Repository:** NotesDesk (`0.9.0` fork of `https://github.com/kusule1351-hue/thought-desk`)
 - **Audit Target:**
-  1. Working tree (`git ls-files`)
-  2. Full git history (`git log --all` — 119+ commits across upstream history + NotesDesk fork commits)
+  1. Working tree (`git ls-files` plus staged/pending showcase & release docs: `README.md`, `NOTICE.md`, `CHANGELOG.md`, `docs/screens.md`, `docs/screenshots/*.png`, `scripts/seed-demo.py`)
+  2. Full git history (`git log --all` — upstream history + NotesDesk fork commits through `57ff674` and `01a165d` Browser/Search Tabs + PiP)
   3. Built Linux release artifacts (audited in Phase 6)
 
 ## Tools Used
@@ -37,5 +37,6 @@
 
 - **Working tree scan:** PASS (0 real secrets, 0 personal paths/emails)
 - **Full git history scan:** PASS (0 real secrets, 0 personal paths/emails across all reachable commits)
+- **Showcase & Browser/PiP delta (`57ff674`, `01a165d` + `README.md`, `NOTICE.md`, `CHANGELOG.md`, `docs/screens.md`, `docs/screenshots/`, `scripts/seed-demo.py`):** All 41 PNGs in `docs/screenshots/` (`hero.png` + `01`–`42`) stripped of EXIF/chunk metadata (`magick mogrify -strip`) and verified `< 1 MB`; `scripts/seed-demo.py` uses synthetic demo courses/notes/images only; prepared for pre-push Secrets & Privacy Audit Gate.
 - **Release artifact scan (Phase 6):** Updated after Phase 6 build & audit.
 

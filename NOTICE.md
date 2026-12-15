@@ -19,7 +19,7 @@ In accordance with `AGPL-3.0-or-later` and upstream's trademark notice in `CONTR
   - In-panel **Model Picker** (favorites, recents, model search, connection status) and per-chat **Reasoning Effort** control (`Auto` / `Low` / `Medium` / `High` / `Max`), persisted in SQLite (`SCHEMA_V13`).
   - **Live & Review Note Editing** (`EditNote`) with inline diff highlights (insertions/deletions) and single-undo revert support.
   - **Approval-gated Add-to-note** preview popover (`At cursor`, `End of note`, `Replace selection`) plus SSRF-safe Rust image import (`tdfile://`).
-  - **Embedded Web Mode** (`ChatGPT`, `Claude`, `Gemini`) using isolated per-provider child webviews with zero IPC capabilities, sub-frame OAuth/CAPTCHA navigation policy fixes, domain diagnostics/allow-listing, and inline Add-to-note buttons.
+  - **Embedded Web Mode & Browser/Search Tabs** (`ChatGPT`, `Claude`, `Gemini`, plus `+` custom browser/search tabs) using isolated child webviews with zero IPC capabilities, sub-frame OAuth/CAPTCHA navigation policy fixes, domain diagnostics/allow-listing, YouTube/HTML5 media support, inline & generic web Add-to-note extraction, and a movable/resizable always-on-top GTK3 Picture-in-Picture window.
   - API keys stored exclusively in the OS keyring (`secrets.rs`, with `0o600` file fallback on Linux without Secret Service).
 - **Fork Hygiene & Local-Only Defaults:**
   - Disabled upstream GitHub auto-updater (`tauri-plugin-updater` removed; Settings About footer shows version & Welcome shortcut only).

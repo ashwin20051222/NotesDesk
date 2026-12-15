@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.9.0] - 2026-12-01 (NotesDesk fork: AI side panel)
+## [0.9.0] - 2026-12-15 (NotesDesk fork: AI side panel, browser tabs & PiP)
 
 First public **NotesDesk** release based on upstream Thought Desk `v0.8.1`. See [`NOTICE.md`](NOTICE.md) for full attribution and fork details.
 
@@ -17,8 +17,13 @@ First public **NotesDesk** release based on upstream Thought Desk `v0.8.1`. See 
   - Preview popover with rendered Markdown/KaTeX, destination selector (**At cursor**, **End of note**, **Replace selection**), image toggles, and SSRF-safe Rust image import (`tdfile://`).
 - **Embedded Web Mode** (`ChatGPT`, `Claude`, `Gemini` tabs):
   - Isolated per-provider child webviews on Linux WebKitGTK 4.1 (`Overlay` + `Fixed`) / Windows / macOS with zero IPC capabilities, persistent login cookies per provider, sub-frame OAuth/CAPTCHA navigation handling, domain diagnostics/allow-listing, and inline Add-to-note buttons inside replies, code blocks, images, and selections.
+- **Browser / Search Tabs (`+ 🌐`) & Movable/Resizable PiP** (`src/lib/ai/browserTabs.ts`, `WebPane.svelte`, `PipMockWindow.svelte`, `src-tauri/src/ai/web.rs`, `web_policy.rs`, `web_inline.rs`):
+  - Pinned `+ 🌐` button beside `Gemini` opens closable `tab-<id>` browser tabs while keeping `API`, `ChatGPT`, `Claude`, and `Gemini` fixed and unclosable; supports URL auto-normalization (`https://` / loopback `http://`), DuckDuckGo search queries, Back/Forward/Reload navigation, and quick-launch start cards (including YouTube).
+  - Enabled WebKitGTK 4.1 media settings (`mediasource`, `media`, `media_capabilities`, `fullscreen`, `media_playback_allows_inline`, `media_playback_requires_user_gesture(false)`) for smooth YouTube playback inside an isolated `ai-web/browser` profile with zero Tauri IPC.
+  - Website Add-to-note parity via the generic `browser` adapter (`src/lib/ai/web_selectors.json`, `web_inject.js`, `web_inline.rs`): floating selection pill, hover `Add image` (`>= 32px`), `Add selection`, `Add page`, `Add image`, and `Paste clipboard` through `AddToNotePopover` and `ai_save_image_bytes`.
+  - System-wide movable and resizable always-on-top Picture-in-Picture (`ai_web_set_pip`, `ai_web_get_pip_state`): live GTK3 reparenting between `gtk::Fixed` and a floating `gtk::Window` (`HeaderBar` with Always-on-Top toggle and Return-to-panel button; `delete-event` docks back without interrupting playback), `#[cfg(not(target_os = "linux"))]` fallback, and interactive `PipMockWindow.svelte` for browser dev/E2E verification.
 - **Repo Hygiene & Security**:
-  - Demo data seed script (`scripts/seed-demo.py`), release security audit (`docs/release-audit.md`), `.gitleaks.toml`, and GitHub Actions secret scan workflow.
+  - Demo data seed script (`scripts/seed-demo.py`), screenshot inventory (`docs/screens.md`, `docs/screenshots/`), release security audit (`docs/release-audit.md`), `.gitleaks.toml`, and GitHub Actions secret scan workflow.
 
 ### Changed (Fork Hygiene)
 - Rebranded application name and icon to **NotesDesk** while keeping data directory & SQLite compatibility (`app.thoughtdesk.desktop` / `THOUGHTDESK_DATA_DIR`).
